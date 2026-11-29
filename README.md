@@ -1,10 +1,28 @@
-# iOS IPA builder (no local Xcode required)
+# DAV Player
 
-Builds an **unsigned** `.ipa` on a GitHub-hosted macOS runner. You sign it at
-install time with Sideloadly using your paid developer certificate.
+An iOS app for browsing WebDAV servers and streaming video from them, built
+without local Xcode — macOS Monterey caps out at Xcode 14.2, and this machine
+has only the Command Line Tools, which ship no iOS SDK. CI does the compiling.
 
-This exists because macOS Monterey 12.7.6 caps out at Xcode 14.2, and this
-machine has only the Command Line Tools — which ship no iOS SDK at all.
+## What it does
+
+- Save multiple WebDAV servers; **HTTP and HTTPS** both supported
+- Passwords stored in the **Keychain**, never in UserDefaults
+- Browse folders via `PROPFIND`, with filter, pull-to-refresh and file-type icons
+- Stream video with the system player: scrubbing, AirPlay, Picture-in-Picture
+- Per-server opt-in for self-signed certificates
+- Test Connection button on the server form, with specific error messages
+
+## Known limits
+
+- **iOS has no decoder for MKV, AVI, WebM, WMV or FLV.** The app flags these
+  before you tap rather than showing a black screen. MP4, M4V and MOV play
+  natively; so do HLS streams.
+- **Self-signed certificates don't work for playback.** AVFoundation runs its
+  own TLS stack outside URLSession, so the per-server trust override reaches
+  browsing but not streaming. Use HTTP or a real certificate.
+- `NSAllowsArbitraryLoads` is enabled so arbitrary `http://` hosts are
+  reachable. This relaxes App Transport Security app-wide.
 
 ## One-time setup
 
