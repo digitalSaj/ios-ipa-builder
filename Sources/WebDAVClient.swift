@@ -56,6 +56,21 @@ final class WebDAVClient: NSObject {
         return c.url
     }
 
+    /// URL with credentials embedded as userinfo.
+    ///
+    /// libvlc offers no way to set request headers, so Basic auth has to travel
+    /// in the URL itself. Only used for the VLC path; AVFoundation gets a proper
+    /// Authorization header instead.
+    func authenticatedURL(forPath path: String) -> URL? {
+        guard var c = url(forPath: path).flatMap({ URLComponents(url: $0, resolvingAgainstBaseURL: false) })
+        else { return nil }
+        if !server.username.isEmpty {
+            c.user = server.username
+            if !password.isEmpty { c.password = password }
+        }
+        return c.url
+    }
+
     func list(path: String? = nil) async throws -> [WebDAVItem] {
         guard let target = url(forPath: path) else { throw WebDAVError.badURL }
 

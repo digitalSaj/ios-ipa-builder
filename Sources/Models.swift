@@ -50,14 +50,14 @@ struct WebDAVServer: Identifiable, Codable, Hashable {
     }
 }
 
-/// How well iOS can handle a given file.
-enum Playback {
-    /// AVFoundation decodes this natively.
+/// Which engine should play a given file.
+enum PlaybackEngine {
+    /// AVFoundation decodes it natively: hardware decode, best battery, AirPlay, PiP.
     case native
-    /// Recognisable video container that AVFoundation cannot decode (MKV, AVI, …).
-    case unsupportedContainer
+    /// Needs libvlc's software decoders (Matroska, AVI, WebM, …).
+    case vlc
     /// Not a media file.
-    case notMedia
+    case none
 }
 
 enum FileKind {
@@ -110,19 +110,20 @@ struct WebDAVItem: Identifiable, Hashable {
         }
     }
 
-    /// AVFoundation ships no decoders for Matroska, AVI, WebM and friends. Saying
-    /// so beforehand beats presenting the user with a silent black screen.
-    var playback: Playback {
+    /// AVFoundation ships no Matroska/AVI/WebM decoders, so those go to libvlc.
+    /// Everything AVFoundation *can* decode stays on AVFoundation deliberately —
+    /// hardware decoding is dramatically easier on the battery.
+    var engine: PlaybackEngine {
         switch kind {
         case .video, .audio: break
-        default: return .notMedia
+        default: return .none
         }
         switch ext {
         case "mp4", "m4v", "mov", "3gp", "m3u8",
-             "mp3", "m4a", "aac", "wav", "alac", "flac":
+             "mp3", "m4a", "aac", "wav", "alac":
             return .native
         default:
-            return .unsupportedContainer
+            return .vlc
         }
     }
 

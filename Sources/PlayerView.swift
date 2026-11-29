@@ -1,9 +1,39 @@
 import SwiftUI
 import AVKit
 
-/// Full-screen player. Streams directly from the server — nothing is downloaded
-/// to the device first, so playback starts as soon as enough data arrives.
-struct PlayerView: View {
+/// Chooses the engine for a file and hands off. Streams directly from the
+/// server — nothing is downloaded first, so playback starts as soon as enough
+/// data arrives.
+struct PlayerRouter: View {
+    let server: WebDAVServer
+    let password: String
+    let item: WebDAVItem
+
+    var body: some View {
+        switch item.engine {
+        case .native:
+            NativePlayerView(server: server, password: password, item: item)
+        case .vlc:
+            vlcPlayer
+        case .none:
+            EmptyView()
+        }
+    }
+
+    @ViewBuilder
+    private var vlcPlayer: some View {
+        let client = WebDAVClient(server: server, password: password)
+        if let url = client.authenticatedURL(forPath: item.href) {
+            VLCPlayerView(url: url, title: item.name)
+        } else {
+            Color.black.ignoresSafeArea()
+                .overlay(Text("Invalid file URL").foregroundStyle(.white))
+        }
+    }
+}
+
+/// AVFoundation path: hardware decoding, AirPlay, Picture-in-Picture.
+struct NativePlayerView: View {
     let server: WebDAVServer
     let password: String
     let item: WebDAVItem

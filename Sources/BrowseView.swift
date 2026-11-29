@@ -12,7 +12,6 @@ struct BrowseView: View {
     @State private var phase: Phase = .loading
     @State private var search = ""
     @State private var playing: WebDAVItem?
-    @State private var unsupported: WebDAVItem?
 
     enum Phase: Equatable {
         case loading, loaded, failed(String)
@@ -41,19 +40,9 @@ struct BrowseView: View {
         .task { if phase == .loading { await load() } }
         .refreshable { await load() }
         .fullScreenCover(item: $playing) { item in
-            PlayerView(server: server,
-                       password: store.password(for: server),
-                       item: item)
-        }
-        .alert("Format not supported",
-               isPresented: Binding(get: { unsupported != nil },
-                                    set: { if !$0 { unsupported = nil } })) {
-            Button("Try Anyway") {
-                if let u = unsupported { unsupported = nil; playing = u }
-            }
-            Button("Cancel", role: .cancel) { unsupported = nil }
-        } message: {
-            Text("iOS has no decoder for \((unsupported?.name as NSString?)?.pathExtension.uppercased() ?? "this") files. Playback will most likely fail — MP4, M4V and MOV work natively.")
+            PlayerRouter(server: server,
+                         password: store.password(for: server),
+                         item: item)
         }
     }
 
@@ -97,11 +86,8 @@ struct BrowseView: View {
     }
 
     private func open(_ item: WebDAVItem) {
-        switch item.playback {
-        case .native:               playing = item
-        case .unsupportedContainer: unsupported = item
-        case .notMedia:             break
-        }
+        guard item.engine != .none else { return }
+        playing = item
     }
 
     private func load() async {
@@ -140,10 +126,11 @@ private struct ItemRow: View {
                     if let m = item.modifiedText {
                         Text(m)
                     }
-                    if item.playback == .unsupportedContainer {
+                    if item.engine == .vlc {
                         Text("·")
-                        Text("no iOS decoder")
-                            .foregroundStyle(.orange)
+                        Text("VLC")
+                            .foregroundStyle(Theme.accentAlt)
+                            .fontWeight(.semibold)
                     }
                 }
                 .font(.caption2)
@@ -156,7 +143,7 @@ private struct ItemRow: View {
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.tertiary)
-            } else if item.playback != .notMedia {
+            } else if item.engine != .none {
                 Image(systemName: "play.circle.fill")
                     .font(.title3)
                     .foregroundStyle(Theme.tint(for: item.kind))
