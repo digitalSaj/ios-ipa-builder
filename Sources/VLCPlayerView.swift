@@ -220,7 +220,11 @@ final class VLCEngine: ObservableObject {
     }
 
     func seek(bySeconds delta: Int) {
-        player.jump(forward: Int32(delta))
+        let totalMs = Double(player.media?.length.intValue ?? 0)
+        guard totalMs > 0 else { return }
+        let currentMs = Double(player.time.intValue)
+        let target = max(0, min(totalMs - 500, currentMs + Double(delta * 1000)))
+        player.position = Float(target / totalMs)
     }
 
     func seek(toFraction f: Double) {
@@ -239,7 +243,7 @@ final class VLCEngine: ObservableObject {
         isPlaying = player.isPlaying
         isBuffering = (state == .buffering || state == .opening) && !player.isPlaying
 
-        let currentMs = Double(player.time?.intValue ?? 0)
+        let currentMs = Double(player.time.intValue)
         let totalMs = Double(player.media?.length.intValue ?? 0)
         currentSeconds = currentMs / 1000
         totalSeconds = totalMs / 1000
