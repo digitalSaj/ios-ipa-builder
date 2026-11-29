@@ -35,7 +35,7 @@ Replace with your real name (used to label your commits):
 
     git config --global user.name "Sajal Basu"
 
-Your commit email is already set to sajalb@gmail.com. For GitHub to link
+Your commit email is already configured. For GitHub to link
 commits to your account, that address should be registered on it (Settings ->
 Emails). To use a different one:
 
