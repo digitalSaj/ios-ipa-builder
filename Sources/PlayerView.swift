@@ -39,6 +39,7 @@ struct NativePlayerView: View {
     let item: WebDAVItem
 
     @Environment(\.dismiss) private var dismiss
+    @AppStorage(VideoScaleMode.storageKey) private var scaleMode: VideoScaleMode = .fill
     @State private var player: AVPlayer?
     @State private var failure: String?
 
@@ -47,7 +48,7 @@ struct NativePlayerView: View {
             Color.black.ignoresSafeArea()
 
             if let player {
-                PlayerContainer(player: player)
+                PlayerContainer(player: player, gravity: scaleMode.videoGravity)
                     .ignoresSafeArea()
             } else if let failure {
                 failureView(failure)
@@ -62,18 +63,25 @@ struct NativePlayerView: View {
             player?.pause()
             player = nil
         }
-        .overlay(alignment: .topLeading) {
+        .overlay(alignment: .top) {
             if failure == nil {
-                Button {
-                    dismiss()
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.title2)
-                        .symbolRenderingMode(.palette)
-                        .foregroundStyle(.white, .white.opacity(0.25))
-                        .padding(16)
+                HStack {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.title2)
+                            .symbolRenderingMode(.palette)
+                            .foregroundStyle(.white, .white.opacity(0.25))
+                    }
+                    .accessibilityLabel("Close player")
+
+                    Spacer()
+
+                    ScaleModeMenu(mode: $scaleMode)
                 }
-                .accessibilityLabel("Close player")
+                .padding(.horizontal, 16)
+                .padding(.top, 14)
             }
         }
     }
@@ -158,17 +166,19 @@ struct NativePlayerView: View {
 /// AirPlay and subtitle selection — which SwiftUI's VideoPlayer does not expose.
 private struct PlayerContainer: UIViewControllerRepresentable {
     let player: AVPlayer
+    let gravity: AVLayerVideoGravity
 
     func makeUIViewController(context: Context) -> AVPlayerViewController {
         let c = AVPlayerViewController()
         c.player = player
         c.allowsPictureInPicturePlayback = true
         c.canStartPictureInPictureAutomaticallyFromInline = true
-        c.videoGravity = .resizeAspect
+        c.videoGravity = gravity
         return c
     }
 
     func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {
         if controller.player !== player { controller.player = player }
+        if controller.videoGravity != gravity { controller.videoGravity = gravity }
     }
 }
