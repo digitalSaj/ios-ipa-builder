@@ -10,14 +10,18 @@ has only the Command Line Tools, which ship no iOS SDK. CI does the compiling.
 - Passwords stored in the **Keychain**, never in UserDefaults
 - Browse folders via `PROPFIND`, with filter, pull-to-refresh and file-type icons
 - Stream video with the system player: scrubbing, AirPlay, Picture-in-Picture
+- **Fill / Fit / Stretch** scaling, defaulting to Fill; remembered between launches
 - Per-server opt-in for self-signed certificates
 - Test Connection button on the server form, with specific error messages
 
 ## Known limits
 
-- **iOS has no decoder for MKV, AVI, WebM, WMV or FLV.** The app flags these
-  before you tap rather than showing a black screen. MP4, M4V and MOV play
-  natively; so do HLS streams.
+- **MKV, AVI, WebM, WMV and FLV play through libvlc**, which decodes in
+  software — noticeably more battery and heat than the AVFoundation path. Files
+  routed that way are tagged "VLC" in the browser. MP4, M4V, MOV and HLS use
+  AVFoundation and hardware decoding.
+- **Passwords travel in the URL for VLC-routed files**, because libvlc cannot
+  set request headers. AVFoundation files use an Authorization header.
 - **Self-signed certificates don't work for playback.** AVFoundation runs its
   own TLS stack outside URLSession, so the per-server trust override reaches
   browsing but not streaming. Use HTTP or a real certificate.
