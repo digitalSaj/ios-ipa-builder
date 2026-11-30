@@ -25,9 +25,10 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.sajalbasu.app
         PRODUCT_NAME: App
-        MARKETING_VERSION: "1.2"
-        CURRENT_PROJECT_VERSION: "4"
+        MARKETING_VERSION: "1.3"
+        CURRENT_PROJECT_VERSION: "5"
         INFOPLIST_FILE: Sources/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         GENERATE_INFOPLIST_FILE: NO
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "5.0"

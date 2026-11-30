@@ -15,6 +15,7 @@ struct VLCPlayerView: View {
     @State private var showControls = true
     @State private var scrubbing = false
     @State private var scrubPosition: Double = 0
+    @State private var hideTask: Task<Void, Never>?
 
     var body: some View {
         ZStack {
@@ -22,8 +23,14 @@ struct VLCPlayerView: View {
 
             VLCVideoSurface(engine: engine)
                 .ignoresSafeArea()
+
+            // Full-screen tap catcher beneath the controls, so a tap anywhere
+            // that isn't a button toggles the chrome.
+            Color.clear
+                .contentShape(Rectangle())
+                .ignoresSafeArea()
                 .onTapGesture {
-                    withAnimation(.easeInOut(duration: 0.18)) { showControls.toggle() }
+                    if showControls { hideControls() } else { revealControls() }
                 }
 
             if engine.isBuffering {
@@ -40,10 +47,19 @@ struct VLCPlayerView: View {
         .onAppear {
             engine.scaleMode = scaleMode
             engine.start(url: url)
+            scheduleAutoHide()
         }
-        .onDisappear { engine.stop() }
+        .onDisappear {
+            hideTask?.cancel()
+            engine.stop()
+        }
         .onChange(of: scaleMode) { newValue in
             engine.scaleMode = newValue
+            revealControls()
+        }
+        .onChange(of: engine.isPlaying) { playing in
+            // Controls stay put while paused — that is when you want them.
+            if playing { scheduleAutoHide() } else { revealControls() }
         }
     }
 
@@ -88,6 +104,7 @@ struct VLCPlayerView: View {
                     seekButton(-10, "gobackward.10")
                     Button {
                         engine.togglePlay()
+                        revealControls()
                     } label: {
                         Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill")
                             .font(.system(size: 34, weight: .semibold))
@@ -126,6 +143,7 @@ struct VLCPlayerView: View {
     private func seekButton(_ delta: Int, _ symbol: String) -> some View {
         Button {
             engine.seek(bySeconds: delta)
+            revealControls()
         } label: {
             Image(systemName: symbol).font(.title2)
         }
@@ -148,6 +166,28 @@ struct VLCPlayerView: View {
                 .buttonStyle(.borderedProminent)
         }
         .padding(34)
+    }
+
+    // MARK: - Auto-hide
+
+    private func revealControls() {
+        withAnimation(.easeInOut(duration: 0.18)) { showControls = true }
+        scheduleAutoHide()
+    }
+
+    private func hideControls() {
+        hideTask?.cancel()
+        withAnimation(.easeInOut(duration: 0.25)) { showControls = false }
+    }
+
+    private func scheduleAutoHide() {
+        hideTask?.cancel()
+        guard engine.isPlaying, engine.errorMessage == nil else { return }
+        hideTask = Task {
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.25)) { showControls = false }
+        }
     }
 
     private static func time(_ seconds: Double) -> String {

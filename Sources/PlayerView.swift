@@ -42,13 +42,17 @@ struct NativePlayerView: View {
     @AppStorage(VideoScaleMode.storageKey) private var scaleMode: VideoScaleMode = .fill
     @State private var player: AVPlayer?
     @State private var failure: String?
+    @State private var showChrome = true
+    @State private var hideTask: Task<Void, Never>?
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
 
             if let player {
-                PlayerContainer(player: player, gravity: scaleMode.videoGravity)
+                PlayerContainer(player: player,
+                                gravity: scaleMode.videoGravity,
+                                onTap: { toggleChrome() })
                     .ignoresSafeArea()
             } else if let failure {
                 failureView(failure)
@@ -58,13 +62,17 @@ struct NativePlayerView: View {
             }
         }
         .statusBarHidden()
-        .onAppear(perform: start)
+        .onAppear {
+            start()
+            scheduleHideChrome()
+        }
         .onDisappear {
+            hideTask?.cancel()
             player?.pause()
             player = nil
         }
         .overlay(alignment: .top) {
-            if failure == nil {
+            if failure == nil, showChrome {
                 HStack {
                     Button {
                         dismiss()
@@ -82,7 +90,37 @@ struct NativePlayerView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 14)
+                .transition(.opacity)
             }
+        }
+        .onChange(of: scaleMode) { _ in revealChrome() }
+    }
+
+    // MARK: - Chrome auto-hide
+    //
+    // Mirrors AVPlayerViewController's own behaviour so the two stay roughly in
+    // step: its controls and these buttons appear and disappear together.
+
+    private func toggleChrome() {
+        if showChrome {
+            hideTask?.cancel()
+            withAnimation(.easeInOut(duration: 0.25)) { showChrome = false }
+        } else {
+            revealChrome()
+        }
+    }
+
+    private func revealChrome() {
+        withAnimation(.easeInOut(duration: 0.18)) { showChrome = true }
+        scheduleHideChrome()
+    }
+
+    private func scheduleHideChrome() {
+        hideTask?.cancel()
+        hideTask = Task {
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.25)) { showChrome = false }
         }
     }
 
@@ -167,6 +205,23 @@ struct NativePlayerView: View {
 private struct PlayerContainer: UIViewControllerRepresentable {
     let player: AVPlayer
     let gravity: AVLayerVideoGravity
+    let onTap: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onTap: onTap) }
+
+    /// Recognises taps *alongside* AVPlayerViewController's own gestures rather
+    /// than instead of them, so its controls keep working normally.
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        private let onTap: () -> Void
+        init(onTap: @escaping () -> Void) { self.onTap = onTap }
+
+        @objc func handleTap() { onTap() }
+
+        func gestureRecognizer(_ g: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            true
+        }
+    }
 
     func makeUIViewController(context: Context) -> AVPlayerViewController {
         let c = AVPlayerViewController()
@@ -174,6 +229,13 @@ private struct PlayerContainer: UIViewControllerRepresentable {
         c.allowsPictureInPicturePlayback = true
         c.canStartPictureInPictureAutomaticallyFromInline = true
         c.videoGravity = gravity
+
+        let tap = UITapGestureRecognizer(target: context.coordinator,
+                                         action: #selector(Coordinator.handleTap))
+        tap.delegate = context.coordinator
+        // Must not swallow the touch, or AVKit's controls stop responding.
+        tap.cancelsTouchesInView = false
+        c.view.addGestureRecognizer(tap)
         return c
     }
 

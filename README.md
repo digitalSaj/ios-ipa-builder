@@ -1,4 +1,4 @@
-# DAV Player
+# dPlay
 
 An iOS app for browsing WebDAV servers and streaming video from them, built
 without local Xcode — macOS Monterey caps out at Xcode 14.2, and this machine
@@ -11,6 +11,7 @@ has only the Command Line Tools, which ship no iOS SDK. CI does the compiling.
 - Browse folders via `PROPFIND`, with filter, pull-to-refresh and file-type icons
 - Stream video with the system player: scrubbing, AirPlay, Picture-in-Picture
 - **Fill / Fit / Stretch** scaling, defaulting to Fill; remembered between launches
+- Controls auto-hide after 2.5s of playback; tap to bring them back
 - Per-server opt-in for self-signed certificates
 - Test Connection button on the server form, with specific error messages
 

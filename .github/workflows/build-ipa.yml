@@ -49,6 +49,28 @@ jobs:
           # An .ipa is just a zip with the bundle inside a top-level Payload/ dir.
           rm -rf Payload && mkdir Payload
           cp -R "$APP_PATH" Payload/
+
+          # VLCKit ships armv7/armv7s slices for 32-bit devices, which no iOS 11+
+          # device has. Dropping them roughly halves the download.
+          for FW in Payload/App.app/Frameworks/*.framework; do
+            BIN="$FW/$(basename "$FW" .framework)"
+            [ -f "$BIN" ] || continue
+            ARCHS=$(lipo -archs "$BIN" 2>/dev/null || echo "")
+            case "$ARCHS" in
+              *arm64*)
+                if [ "$ARCHS" != "arm64" ]; then
+                  echo "thinning $(basename "$BIN"): $ARCHS -> arm64"
+                  BEFORE=$(stat -f%z "$BIN")
+                  lipo "$BIN" -thin arm64 -output "$BIN.arm64" && mv "$BIN.arm64" "$BIN"
+                  AFTER=$(stat -f%z "$BIN")
+                  echo "  $((BEFORE/1048576))MB -> $((AFTER/1048576))MB"
+                else
+                  echo "$(basename "$BIN") already arm64-only"
+                fi
+                ;;
+              *) echo "skipping $(basename "$BIN") (archs: $ARCHS)" ;;
+            esac
+          done
           zip -qry App-unsigned.ipa Payload
 
           echo "--- contents ---"
