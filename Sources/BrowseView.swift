@@ -7,6 +7,7 @@ struct BrowseView: View {
     var title: String? = nil
 
     @EnvironmentObject private var store: ServerStore
+    @AppStorage(SortOrder.storageKey) private var sortOrder: SortOrder = .nameAZ
 
     @State private var items: [WebDAVItem] = []
     @State private var phase: Phase = .loading
@@ -19,8 +20,10 @@ struct BrowseView: View {
 
     private var filtered: [WebDAVItem] {
         let q = search.trimmingCharacters(in: .whitespaces)
-        guard !q.isEmpty else { return items }
-        return items.filter { $0.name.localizedCaseInsensitiveContains(q) }
+        let matched = q.isEmpty
+            ? items
+            : items.filter { $0.name.localizedCaseInsensitiveContains(q) }
+        return sortOrder.sort(matched)
     }
 
     var body: some View {
@@ -37,13 +40,36 @@ struct BrowseView: View {
         }
         .navigationTitle(title ?? server.name)
         .navigationBarTitleDisplayMode(.inline)
-        .task { if phase == .loading { await load() } }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                sortMenu
+            }
+        }
+        .task {
+            // Remember this folder so the app reopens here.
+            LastLocation.save(serverID: server.id, path: path)
+            if phase == .loading { await load() }
+        }
         .refreshable { await load() }
         .fullScreenCover(item: $playing) { item in
             PlayerRouter(server: server,
                          password: store.password(for: server),
                          item: item)
         }
+    }
+
+    private var sortMenu: some View {
+        Menu {
+            Picker("Sort by", selection: $sortOrder) {
+                ForEach(SortOrder.allCases) { order in
+                    Label(order.label, systemImage: order.symbol).tag(order)
+                }
+            }
+        } label: {
+            Image(systemName: "arrow.up.arrow.down.circle")
+                .symbolRenderingMode(.hierarchical)
+        }
+        .accessibilityLabel("Sort: \(sortOrder.label)")
     }
 
     private var list: some View {
@@ -69,9 +95,9 @@ struct BrowseView: View {
     @ViewBuilder
     private func row(for item: WebDAVItem) -> some View {
         if item.isDirectory {
-            NavigationLink {
-                BrowseView(server: server, path: item.href, title: item.name)
-            } label: {
+            NavigationLink(value: BrowseRoute(serverID: server.id,
+                                              path: item.href,
+                                              title: item.name)) {
                 ItemRow(item: item)
             }
             .buttonStyle(.plain)
@@ -104,6 +130,7 @@ struct BrowseView: View {
 
 private struct ItemRow: View {
     let item: WebDAVItem
+    var highlightDate = false
 
     var body: some View {
         HStack(spacing: 12) {
@@ -125,6 +152,8 @@ private struct ItemRow: View {
                     }
                     if let m = item.modifiedText {
                         Text(m)
+                            .foregroundStyle(highlightDate ? Theme.accent : .secondary)
+                            .fontWeight(highlightDate ? .semibold : .regular)
                     }
                     if item.engine == .vlc {
                         Text("·")
