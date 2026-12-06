@@ -12,10 +12,20 @@ struct VLCPlayerView: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage(VideoScaleMode.storageKey) private var scaleMode: VideoScaleMode = .fill
     @StateObject private var engine = VLCEngine()
+
     @State private var showControls = true
     @State private var scrubbing = false
     @State private var scrubPosition: Double = 0
     @State private var hideTask: Task<Void, Never>?
+    @State private var seekFlash: SeekFlash?
+    @State private var flashTask: Task<Void, Never>?
+
+    private struct SeekFlash: Equatable {
+        let seconds: Int
+        var forward: Bool { seconds > 0 }
+    }
+
+    private let seekStep = 10
 
     var body: some View {
         ZStack {
@@ -24,17 +34,14 @@ struct VLCPlayerView: View {
             VLCVideoSurface(engine: engine)
                 .ignoresSafeArea()
 
-            // Full-screen tap catcher beneath the controls, so a tap anywhere
-            // that isn't a button toggles the chrome.
-            Color.clear
-                .contentShape(Rectangle())
-                .ignoresSafeArea()
-                .onTapGesture {
-                    if showControls { hideControls() } else { revealControls() }
-                }
+            gestureLayer
 
             if engine.isBuffering {
                 ProgressView().tint(.white).scaleEffect(1.3)
+            }
+
+            if let flash = seekFlash {
+                seekFlashView(flash)
             }
 
             if let error = engine.errorMessage {
@@ -51,6 +58,7 @@ struct VLCPlayerView: View {
         }
         .onDisappear {
             hideTask?.cancel()
+            flashTask?.cancel()
             engine.stop()
         }
         .onChange(of: scaleMode) { newValue in
@@ -63,91 +71,218 @@ struct VLCPlayerView: View {
         }
     }
 
+    // MARK: - Gestures
+
+    /// Two halves: double-tap either side to skip, single-tap anywhere to toggle
+    /// the chrome, pinch anywhere to switch between Fill and Fit.
+    private var gestureLayer: some View {
+        HStack(spacing: 0) {
+            tapRegion(delta: -seekStep)
+            tapRegion(delta: seekStep)
+        }
+        .ignoresSafeArea()
+        .simultaneousGesture(
+            MagnificationGesture()
+                .onEnded { value in
+                    // Generous thresholds: a deliberate pinch, not a stray touch.
+                    if value > 1.15 {
+                        scaleMode = .fill
+                    } else if value < 0.85 {
+                        scaleMode = .fit
+                    }
+                }
+        )
+    }
+
+    private func tapRegion(delta: Int) -> some View {
+        Color.clear
+            .contentShape(Rectangle())
+            // The double-tap handler must be declared first for SwiftUI to give
+            // it precedence over the single tap.
+            .onTapGesture(count: 2) { skip(delta) }
+            .onTapGesture { showControls ? hideControls() : revealControls() }
+    }
+
+    private func skip(_ delta: Int) {
+        engine.seek(bySeconds: delta)
+        flash(delta)
+    }
+
+    private func flash(_ delta: Int) {
+        flashTask?.cancel()
+        withAnimation(.easeOut(duration: 0.12)) { seekFlash = SeekFlash(seconds: delta) }
+        flashTask = Task {
+            try? await Task.sleep(nanoseconds: 650_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeIn(duration: 0.2)) { seekFlash = nil }
+        }
+    }
+
+    private func seekFlashView(_ flash: SeekFlash) -> some View {
+        HStack {
+            if flash.forward { Spacer() }
+            VStack(spacing: 6) {
+                Image(systemName: flash.forward ? "goforward.10" : "gobackward.10")
+                    .font(.system(size: 30, weight: .semibold))
+                Text("\(abs(flash.seconds))s")
+                    .font(.caption.weight(.semibold))
+            }
+            .foregroundStyle(.white)
+            .padding(.vertical, 18)
+            .padding(.horizontal, 22)
+            .glassPanel(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            if !flash.forward { Spacer() }
+        }
+        .padding(.horizontal, 44)
+        .allowsHitTesting(false)
+        .transition(.opacity.combined(with: .scale(scale: 0.9)))
+    }
+
     // MARK: - Controls
 
     private var controls: some View {
         VStack {
-            HStack(alignment: .top) {
-                Button {
-                    dismiss()
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.title2)
-                        .symbolRenderingMode(.palette)
-                        .foregroundStyle(.white, .white.opacity(0.25))
-                }
-                .accessibilityLabel("Close player")
-
-                Spacer()
-
-                VStack(alignment: .trailing, spacing: 2) {
-                    Text(title)
-                        .font(.footnote.weight(.semibold))
-                        .lineLimit(1)
-                    Text("VLC")
-                        .font(.caption2.weight(.bold))
-                        .padding(.horizontal, 5).padding(.vertical, 2)
-                        .background(.white.opacity(0.18), in: Capsule())
-                }
-                .foregroundStyle(.white)
-
-                ScaleModeMenu(mode: $scaleMode)
-                    .padding(.leading, 10)
-            }
-            .padding(.horizontal, 18)
-            .padding(.top, 14)
-
+            topBar
             Spacer()
-
-            VStack(spacing: 8) {
-                HStack(spacing: 26) {
-                    seekButton(-10, "gobackward.10")
-                    Button {
-                        engine.togglePlay()
-                        revealControls()
-                    } label: {
-                        Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 34, weight: .semibold))
-                            .frame(width: 54, height: 54)
-                    }
-                    .accessibilityLabel(engine.isPlaying ? "Pause" : "Play")
-                    seekButton(10, "goforward.10")
-                }
-                .foregroundStyle(.white)
-
-                HStack(spacing: 10) {
-                    Text(Self.time(engine.currentSeconds))
-                    Slider(value: Binding(
-                        get: { scrubbing ? scrubPosition : engine.progress },
-                        set: { scrubPosition = $0 }
-                    ), in: 0...1) { editing in
-                        scrubbing = editing
-                        if !editing { engine.seek(toFraction: scrubPosition) }
-                    }
-                    .tint(.white)
-                    Text(Self.time(engine.totalSeconds))
-                }
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.white)
-            }
-            .padding(.horizontal, 20)
-            .padding(.bottom, 26)
-            .background(
-                LinearGradient(colors: [.clear, .black.opacity(0.6)],
-                               startPoint: .top, endPoint: .bottom)
-                    .ignoresSafeArea()
-            )
+            bottomBar
         }
     }
 
-    private func seekButton(_ delta: Int, _ symbol: String) -> some View {
-        Button {
-            engine.seek(bySeconds: delta)
-            revealControls()
-        } label: {
-            Image(systemName: symbol).font(.title2)
+    private var topBar: some View {
+        HStack(alignment: .center, spacing: 10) {
+            glassButton("xmark", label: "Close player") { dismiss() }
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.footnote.weight(.semibold))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text("VLC")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.white.opacity(0.65))
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .glassPanel(Capsule())
+
+            Spacer(minLength: 0)
+
+            if !engine.audioTracks.isEmpty {
+                trackMenu(symbol: "waveform",
+                          label: "Audio track",
+                          tracks: engine.audioTracks,
+                          current: engine.currentAudioID) { engine.selectAudio($0) }
+            }
+
+            if !engine.subtitleTracks.isEmpty {
+                trackMenu(symbol: "captions.bubble",
+                          label: "Subtitles",
+                          tracks: engine.subtitleTracks,
+                          current: engine.currentSubtitleID) { engine.selectSubtitle($0) }
+            }
+
+            scaleMenu
         }
-        .accessibilityLabel(delta < 0 ? "Back 10 seconds" : "Forward 10 seconds")
+        .padding(.horizontal, 16)
+        .padding(.top, 12)
+    }
+
+    private var bottomBar: some View {
+        VStack(spacing: 12) {
+            Button {
+                engine.togglePlay()
+                revealControls()
+            } label: {
+                Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 26, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 60, height: 60)
+                    .glassCircle()
+            }
+            .accessibilityLabel(engine.isPlaying ? "Pause" : "Play")
+
+            HStack(spacing: 10) {
+                Text(Self.time(engine.currentSeconds))
+                Slider(value: Binding(
+                    get: { scrubbing ? scrubPosition : engine.progress },
+                    set: { scrubPosition = $0 }
+                ), in: 0...1) { editing in
+                    scrubbing = editing
+                    if editing {
+                        hideTask?.cancel()
+                    } else {
+                        engine.seek(toFraction: scrubPosition)
+                        scheduleAutoHide()
+                    }
+                }
+                .tint(.white)
+                Text(Self.time(engine.totalSeconds))
+            }
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.white)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .glassPanel(Capsule())
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 22)
+    }
+
+    private func glassButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 42, height: 42)
+                .glassCircle()
+        }
+        .accessibilityLabel(label)
+    }
+
+    private var scaleMenu: some View {
+        Menu {
+            Picker("Scaling", selection: $scaleMode) {
+                ForEach(VideoScaleMode.allCases) { m in
+                    Label("\(m.label) — \(m.detail)", systemImage: m.symbol).tag(m)
+                }
+            }
+        } label: {
+            Image(systemName: scaleMode.symbol)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 42, height: 42)
+                .glassCircle()
+        }
+        .accessibilityLabel("Video scaling: \(scaleMode.label)")
+    }
+
+    private func trackMenu(symbol: String,
+                           label: String,
+                           tracks: [MediaTrack],
+                           current: Int32,
+                           select: @escaping (Int32) -> Void) -> some View {
+        Menu {
+            ForEach(tracks) { track in
+                Button {
+                    select(track.id)
+                    revealControls()
+                } label: {
+                    if track.id == current {
+                        Label(track.name, systemImage: "checkmark")
+                    } else {
+                        Text(track.name)
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: symbol)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 42, height: 42)
+                .glassCircle()
+        }
+        .accessibilityLabel(label)
     }
 
     private func errorOverlay(_ message: String) -> some View {
@@ -197,6 +332,13 @@ struct VLCPlayerView: View {
         return h > 0 ? String(format: "%d:%02d:%02d", h, m, s)
                      : String(format: "%d:%02d", m, s)
     }
+}
+
+/// One selectable audio or subtitle track. libvlc identifies tracks by index,
+/// and uses -1 for "disabled", which it reports as a track of its own.
+struct MediaTrack: Identifiable, Hashable {
+    let id: Int32
+    let name: String
 }
 
 /// Clipping container holding the view libvlc renders into.
@@ -255,6 +397,10 @@ final class VLCEngine: ObservableObject {
     @Published var currentSeconds: Double = 0
     @Published var totalSeconds: Double = 0
     @Published var errorMessage: String?
+    @Published var audioTracks: [MediaTrack] = []
+    @Published var subtitleTracks: [MediaTrack] = []
+    @Published var currentAudioID: Int32 = -1
+    @Published var currentSubtitleID: Int32 = -1
 
     private let player = VLCMediaPlayer()
     private var ticker: Timer?
@@ -370,6 +516,44 @@ final class VLCEngine: ObservableObject {
         player.position = Float(max(0, min(1, f)))
     }
 
+    // MARK: - Track selection
+
+    func selectAudio(_ id: Int32) {
+        player.currentAudioTrackIndex = id
+        currentAudioID = id
+    }
+
+    func selectSubtitle(_ id: Int32) {
+        player.currentVideoSubTitleIndex = id
+        currentSubtitleID = id
+    }
+
+    /// Tracks only appear once libvlc has parsed the stream, which is well after
+    /// playback is requested — so this is re-read on every tick and published
+    /// only when it actually changes.
+    private func refreshTracks() {
+        let audio = Self.tracks(indexes: player.audioTrackIndexes,
+                                names: player.audioTrackNames)
+        if audio != audioTracks { audioTracks = audio }
+
+        let subs = Self.tracks(indexes: player.videoSubTitlesIndexes,
+                               names: player.videoSubTitlesNames)
+        if subs != subtitleTracks { subtitleTracks = subs }
+
+        let a = player.currentAudioTrackIndex
+        if a != currentAudioID { currentAudioID = a }
+
+        let s = player.currentVideoSubTitleIndex
+        if s != currentSubtitleID { currentSubtitleID = s }
+    }
+
+    private static func tracks(indexes: [Any]?, names: [Any]?) -> [MediaTrack] {
+        let ids = (indexes as? [NSNumber]) ?? []
+        let labels = (names as? [String]) ?? []
+        guard ids.count == labels.count else { return [] }
+        return zip(ids, labels).map { MediaTrack(id: $0.int32Value, name: $1) }
+    }
+
     private func tick() {
         let state = player.state
         if state == .error {
@@ -384,6 +568,7 @@ final class VLCEngine: ObservableObject {
 
         // videoSize is only populated once decoding starts.
         if !scaleApplied { applyScale() }
+        refreshTracks()
 
         let currentMs = Double(player.time.intValue)
         let totalMs = Double(player.media?.length.intValue ?? 0)

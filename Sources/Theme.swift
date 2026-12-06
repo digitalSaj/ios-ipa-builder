@@ -66,3 +66,32 @@ struct CardStyle: ViewModifier {
 extension View {
     func card() -> some View { modifier(CardStyle()) }
 }
+
+/// Liquid Glass where the OS provides it, a material approximation elsewhere.
+///
+/// `.glassEffect` needs the iOS 26 SDK to compile and iOS 26 to run, so the
+/// availability check keeps the app working on the 16.0 deployment target.
+struct GlassBackground<S: Shape>: ViewModifier {
+    let shape: S
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.glassEffect(.regular, in: shape)
+        } else {
+            content
+                .background(.ultraThinMaterial, in: shape)
+                .overlay(shape.stroke(.white.opacity(0.18), lineWidth: 0.5))
+        }
+    }
+}
+
+extension View {
+    func glassPanel<S: Shape>(_ shape: S) -> some View {
+        modifier(GlassBackground(shape: shape))
+    }
+
+    func glassCircle() -> some View {
+        modifier(GlassBackground(shape: Circle()))
+    }
+}
