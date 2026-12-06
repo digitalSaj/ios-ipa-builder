@@ -13,6 +13,7 @@ has only the Command Line Tools, which ship no iOS SDK. CI does the compiling.
 - **Fill / Fit / Stretch** scaling, defaulting to Fill; remembered between launches
 - Controls auto-hide after 2.5s of playback; tap to bring them back
 - Sort folders by name or date, newest first; the choice is remembered
+- Settings for subtitle size, default scaling and folder sort order
 - Reopens the folder you were last browsing, with the Back chain intact
 - Per-server opt-in for self-signed certificates
 - Test Connection button on the server form, with specific error messages

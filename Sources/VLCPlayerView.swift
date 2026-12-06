@@ -11,6 +11,7 @@ struct VLCPlayerView: View {
 
     @Environment(\.dismiss) private var dismiss
     @AppStorage(VideoScaleMode.storageKey) private var scaleMode: VideoScaleMode = .fill
+    @AppStorage(SubtitleSize.storageKey) private var subtitleSize: SubtitleSize = .small
     @StateObject private var engine = VLCEngine()
 
     @State private var showControls = true
@@ -26,6 +27,8 @@ struct VLCPlayerView: View {
     }
 
     private let seekStep = 10
+    /// Long enough to read and act on; a tap hides them instantly anyway.
+    private let autoHideDelay: UInt64 = 5_000_000_000
 
     var body: some View {
         ZStack {
@@ -53,6 +56,7 @@ struct VLCPlayerView: View {
         .statusBarHidden()
         .onAppear {
             engine.scaleMode = scaleMode
+            engine.subtitleSize = subtitleSize
             engine.start(url: url)
             scheduleAutoHide()
         }
@@ -63,6 +67,10 @@ struct VLCPlayerView: View {
         }
         .onChange(of: scaleMode) { newValue in
             engine.scaleMode = newValue
+            revealControls()
+        }
+        .onChange(of: subtitleSize) { newValue in
+            engine.subtitleSize = newValue
             revealControls()
         }
         .onChange(of: engine.isPlaying) { playing in
@@ -176,10 +184,7 @@ struct VLCPlayerView: View {
             }
 
             if !engine.subtitleTracks.isEmpty {
-                trackMenu(symbol: "captions.bubble",
-                          label: "Subtitles",
-                          tracks: engine.subtitleTracks,
-                          current: engine.currentSubtitleID) { engine.selectSubtitle($0) }
+                subtitleMenu
             }
 
             scaleMenu
@@ -257,6 +262,39 @@ struct VLCPlayerView: View {
         .accessibilityLabel("Video scaling: \(scaleMode.label)")
     }
 
+    private var subtitleMenu: some View {
+        Menu {
+            Section("Track") {
+                ForEach(engine.subtitleTracks) { track in
+                    Button {
+                        engine.selectSubtitle(track.id)
+                        revealControls()
+                    } label: {
+                        if track.id == engine.currentSubtitleID {
+                            Label(track.name, systemImage: "checkmark")
+                        } else {
+                            Text(track.name)
+                        }
+                    }
+                }
+            }
+            Section("Size") {
+                Picker("Size", selection: $subtitleSize) {
+                    ForEach(SubtitleSize.allCases) { size in
+                        Text(size.label).tag(size)
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: "captions.bubble")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 42, height: 42)
+                .glassCircle()
+        }
+        .accessibilityLabel("Subtitles")
+    }
+
     private func trackMenu(symbol: String,
                            label: String,
                            tracks: [MediaTrack],
@@ -319,7 +357,7 @@ struct VLCPlayerView: View {
         hideTask?.cancel()
         guard engine.isPlaying, engine.errorMessage == nil else { return }
         hideTask = Task {
-            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            try? await Task.sleep(nanoseconds: autoHideDelay)
             guard !Task.isCancelled else { return }
             withAnimation(.easeInOut(duration: 0.25)) { showControls = false }
         }
@@ -417,6 +455,13 @@ final class VLCEngine: ObservableObject {
         }
     }
 
+    var subtitleSize: SubtitleSize = .small {
+        didSet {
+            guard oldValue != subtitleSize else { return }
+            applySubtitleSize()
+        }
+    }
+
     func attach(to view: VLCContainerView) {
         container = view
         player.drawable = view.inner
@@ -479,6 +524,9 @@ final class VLCEngine: ObservableObject {
         // jumpier than a local file.
         media.addOption(":network-caching=2000")
         media.addOption(":http-reconnect")
+        // Sets subtitle size correctly from the first frame; the runtime call in
+        // applySubtitleSize() handles changes made during playback.
+        media.addOption(":freetype-rel-fontsize=\(subtitleSize.divisor)")
         player.media = media
         player.play()
         isPlaying = true
@@ -514,6 +562,20 @@ final class VLCEngine: ObservableObject {
 
     func seek(toFraction f: Double) {
         player.position = Float(max(0, min(1, f)))
+    }
+
+    /// Changes subtitle size during playback.
+    ///
+    /// Dispatched through the Obj-C runtime on purpose: `setTextRendererFontSize:`
+    /// is iOS-only and has moved around between VLCKit releases, so calling it
+    /// this way compiles whatever the headers declare and simply does nothing if
+    /// the method is absent — in which case the media option still governs the
+    /// next file played.
+    func applySubtitleSize() {
+        let selector = NSSelectorFromString("setTextRendererFontSize:")
+        guard player.responds(to: selector) else { return }
+        let px = subtitleSize.pixelSize(forVideoHeight: player.videoSize.height)
+        _ = player.perform(selector, with: NSNumber(value: px))
     }
 
     // MARK: - Track selection
@@ -567,7 +629,10 @@ final class VLCEngine: ObservableObject {
         isBuffering = (state == .buffering || state == .opening) && !player.isPlaying
 
         // videoSize is only populated once decoding starts.
-        if !scaleApplied { applyScale() }
+        if !scaleApplied {
+            applyScale()
+            if scaleApplied { applySubtitleSize() }
+        }
         refreshTracks()
 
         let currentMs = Double(player.time.intValue)

@@ -4,6 +4,7 @@ struct ServerListView: View {
     @EnvironmentObject private var store: ServerStore
     @State private var editing: WebDAVServer?
     @State private var addingNew = false
+    @State private var showSettings = false
     @State private var routes: [BrowseRoute] = []
     @State private var didRestore = false
 
@@ -24,6 +25,14 @@ struct ServerListView: View {
             }
             .navigationTitle("Servers")
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        showSettings = true
+                    } label: {
+                        Image(systemName: "gearshape")
+                    }
+                    .accessibilityLabel("Settings")
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         addingNew = true
@@ -33,6 +42,9 @@ struct ServerListView: View {
                     }
                     .accessibilityLabel("Add server")
                 }
+            }
+            .sheet(isPresented: $showSettings) {
+                SettingsView()
             }
             .sheet(isPresented: $addingNew) {
                 ServerEditView(server: WebDAVServer())

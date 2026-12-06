@@ -1,6 +1,10 @@
 import SwiftUI
 
 enum Theme {
+    /// Player chrome is deliberately see-through: you are watching the video,
+    /// not the controls.
+    static let glassOpacity: Double = 0.55
+
     static let accent = Color(red: 0.25, green: 0.56, blue: 1.0)
     static let accentAlt = Color(red: 0.55, green: 0.35, blue: 1.0)
 
@@ -71,27 +75,35 @@ extension View {
 ///
 /// `.glassEffect` needs the iOS 26 SDK to compile and iOS 26 to run, so the
 /// availability check keeps the app working on the 16.0 deployment target.
+///
+/// The glass sits on a background layer rather than wrapping the content, so its
+/// opacity can be dialled down without fading the icons and text on top of it.
 struct GlassBackground<S: Shape>: ViewModifier {
     let shape: S
+    var opacity: Double = Theme.glassOpacity
+
+    func body(content: Content) -> some View {
+        content.background { glassLayer.opacity(opacity) }
+    }
 
     @ViewBuilder
-    func body(content: Content) -> some View {
+    private var glassLayer: some View {
         if #available(iOS 26.0, *) {
-            content.glassEffect(.regular, in: shape)
+            Color.clear.glassEffect(.regular, in: shape)
         } else {
-            content
-                .background(.ultraThinMaterial, in: shape)
+            shape
+                .fill(.ultraThinMaterial)
                 .overlay(shape.stroke(.white.opacity(0.18), lineWidth: 0.5))
         }
     }
 }
 
 extension View {
-    func glassPanel<S: Shape>(_ shape: S) -> some View {
-        modifier(GlassBackground(shape: shape))
+    func glassPanel<S: Shape>(_ shape: S, opacity: Double = Theme.glassOpacity) -> some View {
+        modifier(GlassBackground(shape: shape, opacity: opacity))
     }
 
-    func glassCircle() -> some View {
-        modifier(GlassBackground(shape: Circle()))
+    func glassCircle(opacity: Double = Theme.glassOpacity) -> some View {
+        modifier(GlassBackground(shape: Circle(), opacity: opacity))
     }
 }

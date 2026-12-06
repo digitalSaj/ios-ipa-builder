@@ -118,7 +118,7 @@ struct NativePlayerView: View {
     private func scheduleHideChrome() {
         hideTask?.cancel()
         hideTask = Task {
-            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
             guard !Task.isCancelled else { return }
             withAnimation(.easeInOut(duration: 0.25)) { showChrome = false }
         }
