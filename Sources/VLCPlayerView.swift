@@ -12,6 +12,8 @@ struct VLCPlayerView: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage(VideoScaleMode.storageKey) private var scaleMode: VideoScaleMode = .fill
     @AppStorage(SubtitleSize.storageKey) private var subtitleSize: SubtitleSize = .small
+    @AppStorage(PreferredLanguage.audioKey) private var preferredAudio: PreferredLanguage = .english
+    @AppStorage(PreferredLanguage.subtitleKey) private var preferredSubtitle: PreferredLanguage = .english
     @StateObject private var engine = VLCEngine()
 
     @State private var showControls = true
@@ -57,6 +59,8 @@ struct VLCPlayerView: View {
         .onAppear {
             engine.scaleMode = scaleMode
             engine.subtitleSize = subtitleSize
+            engine.preferredAudio = preferredAudio
+            engine.preferredSubtitle = preferredSubtitle
             engine.start(url: url)
             scheduleAutoHide()
         }
@@ -462,6 +466,13 @@ final class VLCEngine: ObservableObject {
         }
     }
 
+    /// Set before `start(url:)`; applied once the stream has been parsed.
+    var preferredAudio: PreferredLanguage = .english
+    var preferredSubtitle: PreferredLanguage = .english
+
+    private var appliedAudioPreference = false
+    private var appliedSubtitlePreference = false
+
     func attach(to view: VLCContainerView) {
         container = view
         player.drawable = view.inner
@@ -527,6 +538,15 @@ final class VLCEngine: ObservableObject {
         // Sets subtitle size correctly from the first frame; the runtime call in
         // applySubtitleSize() handles changes made during playback.
         media.addOption(":freetype-rel-fontsize=\(subtitleSize.divisor)")
+        // libvlc's own preferred-language selection, which works whenever the
+        // file carries proper language tags. applyLanguagePreferences() is the
+        // fallback for files that only put the language in the track title.
+        if let audio = preferredAudio.optionValue {
+            media.addOption(":audio-language=\(audio)")
+        }
+        if let subs = preferredSubtitle.optionValue {
+            media.addOption(":sub-language=\(subs)")
+        }
         player.media = media
         player.play()
         isPlaying = true
@@ -581,13 +601,54 @@ final class VLCEngine: ObservableObject {
     // MARK: - Track selection
 
     func selectAudio(_ id: Int32) {
+        // A manual pick ends the automatic choice for this file.
+        appliedAudioPreference = true
         player.currentAudioTrackIndex = id
         currentAudioID = id
     }
 
     func selectSubtitle(_ id: Int32) {
+        appliedSubtitlePreference = true
         player.currentVideoSubTitleIndex = id
         currentSubtitleID = id
+    }
+
+    /// Runs once per file, as soon as tracks are known.
+    ///
+    /// Track lists only populate a second or two into playback, which is why
+    /// this is driven from the tick rather than from start(url:).
+    private func applyLanguagePreferences() {
+        if !appliedAudioPreference, !audioTracks.isEmpty {
+            appliedAudioPreference = true
+            if preferredAudio != .auto,
+               let match = preferredAudio.firstMatch(in: audioTracks),
+               match.id != currentAudioID {
+                player.currentAudioTrackIndex = match.id
+                currentAudioID = match.id
+            }
+        }
+
+        if !appliedSubtitlePreference, !subtitleTracks.isEmpty {
+            // libvlc always lists a "Disable" entry, so a file with no real
+            // subtitles still reports one track. Wait for a genuine one.
+            let real = subtitleTracks.filter { $0.id >= 0 }
+            switch preferredSubtitle {
+            case .auto:
+                appliedSubtitlePreference = true
+            case .off:
+                appliedSubtitlePreference = true
+                player.currentVideoSubTitleIndex = -1
+                currentSubtitleID = -1
+            default:
+                guard !real.isEmpty else { return }
+                appliedSubtitlePreference = true
+                if let match = preferredSubtitle.firstMatch(in: subtitleTracks),
+                   match.id != currentSubtitleID {
+                    player.currentVideoSubTitleIndex = match.id
+                    currentSubtitleID = match.id
+                }
+            }
+        }
     }
 
     /// Tracks only appear once libvlc has parsed the stream, which is well after
@@ -634,6 +695,7 @@ final class VLCEngine: ObservableObject {
             if scaleApplied { applySubtitleSize() }
         }
         refreshTracks()
+        applyLanguagePreferences()
 
         let currentMs = Double(player.time.intValue)
         let totalMs = Double(player.media?.length.intValue ?? 0)

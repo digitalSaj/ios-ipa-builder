@@ -5,6 +5,8 @@ struct SettingsView: View {
     @AppStorage(SubtitleSize.storageKey) private var subtitleSize: SubtitleSize = .small
     @AppStorage(VideoScaleMode.storageKey) private var scaleMode: VideoScaleMode = .fill
     @AppStorage(SortOrder.storageKey) private var sortOrder: SortOrder = .nameAZ
+    @AppStorage(PreferredLanguage.audioKey) private var preferredAudio: PreferredLanguage = .english
+    @AppStorage(PreferredLanguage.subtitleKey) private var preferredSubtitle: PreferredLanguage = .english
 
     private var version: String {
         let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
@@ -16,6 +18,24 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 Section {
+                    Picker("Audio language", selection: $preferredAudio) {
+                        ForEach(PreferredLanguage.audioCases) { lang in
+                            Text(lang.label).tag(lang)
+                        }
+                    }
+                } header: {
+                    Text("Audio")
+                } footer: {
+                    Text("When a video starts, the first audio track in this language is selected. Falls back to the file's own default when no track matches.")
+                }
+
+                Section {
+                    Picker("Subtitle language", selection: $preferredSubtitle) {
+                        ForEach(PreferredLanguage.allCases) { lang in
+                            Text(lang.label).tag(lang)
+                        }
+                    }
+
                     Picker("Subtitle size", selection: $subtitleSize) {
                         ForEach(SubtitleSize.allCases) { size in
                             VStack(alignment: .leading) {
@@ -25,11 +45,10 @@ struct SettingsView: View {
                             .tag(size)
                         }
                     }
-                    .pickerStyle(.inline)
                 } header: {
                     Text("Subtitles")
                 } footer: {
-                    Text("Sized relative to the video, so it looks the same on a 720p file and a 4K one. Applies immediately, including while something is playing.")
+                    Text("Choose Off to start with subtitles disabled. Size is relative to the video, so it looks the same on a 720p file and a 4K one, and applies immediately — including mid-playback.")
                 }
 
                 Section {
