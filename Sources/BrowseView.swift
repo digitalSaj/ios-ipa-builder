@@ -8,6 +8,8 @@ struct BrowseView: View {
 
     @EnvironmentObject private var store: ServerStore
     @AppStorage(SortOrder.storageKey) private var sortOrder: SortOrder = .nameAZ
+    @AppStorage("showAllFiles") private var showAllFiles = false
+    @AppStorage("showArtwork") private var showArtwork = true
 
     @State private var items: [WebDAVItem] = []
     @State private var phase: Phase = .loading
@@ -19,11 +21,21 @@ struct BrowseView: View {
     }
 
     private var filtered: [WebDAVItem] {
+        var working = items
+        if !showAllFiles {
+            // Folders always stay: hiding them would break navigation.
+            working = working.filter { $0.isDirectory || $0.engine != .none }
+        }
         let q = search.trimmingCharacters(in: .whitespaces)
-        let matched = q.isEmpty
-            ? items
-            : items.filter { $0.name.localizedCaseInsensitiveContains(q) }
-        return sortOrder.sort(matched)
+        if !q.isEmpty {
+            working = working.filter { $0.name.localizedCaseInsensitiveContains(q) }
+        }
+        return sortOrder.sort(working)
+    }
+
+    /// How many entries the media filter is holding back, for the footer note.
+    private var hiddenCount: Int {
+        showAllFiles ? 0 : items.filter { !$0.isDirectory && $0.engine == .none }.count
     }
 
     var body: some View {
@@ -65,6 +77,14 @@ struct BrowseView: View {
                     Label(order.label, systemImage: order.symbol).tag(order)
                 }
             }
+            Section {
+                Toggle(isOn: $showAllFiles) {
+                    Label("Show non-media files", systemImage: "doc")
+                }
+                Toggle(isOn: $showArtwork) {
+                    Label("Show poster art", systemImage: "photo")
+                }
+            }
         } label: {
             Image(systemName: "arrow.up.arrow.down.circle")
                 .symbolRenderingMode(.hierarchical)
@@ -83,6 +103,12 @@ struct BrowseView: View {
                 } else {
                     ForEach(filtered) { item in
                         row(for: item)
+                    }
+                    if hiddenCount > 0 {
+                        Text("\(hiddenCount) non-media file\(hiddenCount == 1 ? "" : "s") hidden")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                            .padding(.top, 6)
                     }
                 }
             }
@@ -131,10 +157,31 @@ struct BrowseView: View {
 private struct ItemRow: View {
     let item: WebDAVItem
     var highlightDate = false
+    var artwork = true
+
+    @State private var poster: UIImage?
+
+    /// Only video files are worth a poster lookup.
+    private var wantsArtwork: Bool {
+        artwork && !item.isDirectory && item.kind == .video
+    }
 
     var body: some View {
         HStack(spacing: 12) {
-            IconBadge(symbol: item.kind.symbol, tint: Theme.tint(for: item.kind))
+            if let poster {
+                Image(uiImage: poster)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: 38, height: 54)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5)
+                    )
+                    .transition(.opacity)
+            } else {
+                IconBadge(symbol: item.kind.symbol, tint: Theme.tint(for: item.kind))
+            }
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.name)
@@ -181,6 +228,13 @@ private struct ItemRow: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .task(id: item.id) {
+            guard wantsArtwork else { return }
+            let name = MediaNameParser.parse(item.name)
+            let image = await ArtworkService.shared.poster(for: name)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeIn(duration: 0.2)) { poster = image }
+        }
     }
 }
 

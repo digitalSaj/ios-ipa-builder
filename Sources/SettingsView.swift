@@ -7,6 +7,9 @@ struct SettingsView: View {
     @AppStorage(SortOrder.storageKey) private var sortOrder: SortOrder = .nameAZ
     @AppStorage(PreferredLanguage.audioKey) private var preferredAudio: PreferredLanguage = .english
     @AppStorage(PreferredLanguage.subtitleKey) private var preferredSubtitle: PreferredLanguage = .english
+    @AppStorage("showAllFiles") private var showAllFiles = false
+    @AppStorage("showArtwork") private var showArtwork = true
+    @AppStorage("tmdbAPIKey") private var tmdbKey = ""
 
     private var version: String {
         let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
@@ -63,12 +66,38 @@ struct SettingsView: View {
                     Text("Pinch out in the player to fill the screen, pinch in to show the whole frame. Double-tap the left or right half to skip 10 seconds.")
                 }
 
-                Section("Browsing") {
+                Section {
                     Picker("Sort folders by", selection: $sortOrder) {
                         ForEach(SortOrder.allCases) { order in
                             Label(order.label, systemImage: order.symbol).tag(order)
                         }
                     }
+                    Toggle("Show non-media files", isOn: $showAllFiles)
+                } header: {
+                    Text("Browsing")
+                } footer: {
+                    Text("Folders are always shown. With this off, only video and audio files are listed.")
+                }
+
+                Section {
+                    Toggle("Show poster art", isOn: $showArtwork)
+                    if showArtwork {
+                        HStack {
+                            Text("TMDB API key")
+                            Spacer()
+                            SecureField("Optional", text: $tmdbKey)
+                                .multilineTextAlignment(.trailing)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                        }
+                        Button("Clear artwork cache") {
+                            Task { await ArtworkCache.shared.clearAll() }
+                        }
+                    }
+                } header: {
+                    Text("Artwork")
+                } footer: {
+                    Text("TV posters come from TVmaze, which is free and needs no account. Films need a free TMDB key — create one at themoviedb.org and paste it here. Posters are cached on device and refresh monthly.")
                 }
 
                 Section {

@@ -17,6 +17,10 @@ struct AppMain: App {
             ServerListView()
                 .environmentObject(store)
                 .tint(Theme.accent)
+                .task {
+                    // Keeps the poster cache inside its budget between launches.
+                    await ArtworkCache.shared.prune()
+                }
         }
     }
 }

@@ -16,6 +16,9 @@ has only the Command Line Tools, which ship no iOS SDK. CI does the compiling.
 - Settings for preferred audio and subtitle language, subtitle size, default
   scaling and folder sort order; matching tracks are selected automatically
   when a video starts
+- Non-media files hidden by default
+- Poster art from TVmaze (free, no key) and optionally TMDB (free key),
+  cached on device in two tiers
 - Reopens the folder you were last browsing, with the Back chain intact
 - Per-server opt-in for self-signed certificates
 - Test Connection button on the server form, with specific error messages
