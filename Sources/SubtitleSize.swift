@@ -1,40 +1,42 @@
 import Foundation
 
-/// Subtitle text size, as a percentage of whatever VLC would render by default.
+/// Subtitle text size.
 ///
-/// Earlier versions mixed two mechanisms — `freetype-rel-fontsize` (a divisor of
-/// the video height) set at load, and `setTextRendererFontSize:` (absolute
-/// pixels) at runtime. Absolute overrides relative in libvlc, so the two fought
-/// and the result tracked neither setting. One mechanism now, and `normal`
-/// deliberately sets nothing at all, so it is exactly VLC's own default.
+/// On iOS, MobileVLCKit renders subtitles with the **quartztext** module, and
+/// `setTextRendererFontSize:` writes a *relative* value there — a divisor of the
+/// video height, so a bigger number means smaller text. VLC-iOS surfaces the
+/// same scale as "Relative font-size".
+///
+/// This is why earlier attempts failed: `freetype-*` options are ignored
+/// entirely (wrong renderer), `sub-text-scale` is not honoured by VLC 3, and
+/// feeding an absolute pixel value into a divisor produced microscopic text.
 enum SubtitleSize: String, CaseIterable, Identifiable {
     case tiny
     case small
+    case medium
     case normal
     case large
 
-    static let storageKey = "subtitleSizeV2"
+    static let storageKey = "subtitleSizeV3"
     var id: String { rawValue }
 
-    /// Percentage for libvlc's `sub-text-scale` (valid range 10–500).
-    var scalePercent: Int {
+    /// Divisor of video height. Smaller value = larger text. VLC's own default
+    /// is 16, which renders very large on a phone.
+    var divisor: Int {
         switch self {
-        case .tiny:   return 50
-        case .small:  return 70
-        case .normal: return 100
-        case .large:  return 130
+        case .tiny:   return 36
+        case .small:  return 28
+        case .medium: return 22
+        case .normal: return 16
+        case .large:  return 12
         }
-    }
-
-    /// Nil at 100%: leaving the option off guarantees stock VLC sizing.
-    var mediaOption: String? {
-        scalePercent == 100 ? nil : ":sub-text-scale=\(scalePercent)"
     }
 
     var label: String {
         switch self {
         case .tiny:   return "Tiny"
         case .small:  return "Small"
+        case .medium: return "Medium"
         case .normal: return "Normal"
         case .large:  return "Large"
         }
@@ -42,10 +44,11 @@ enum SubtitleSize: String, CaseIterable, Identifiable {
 
     var detail: String {
         switch self {
-        case .tiny:   return "50% of normal"
-        case .small:  return "70% of normal"
-        case .normal: return "VLC default"
-        case .large:  return "130% of normal"
+        case .tiny:   return "Smallest"
+        case .small:  return "Noticeably smaller"
+        case .medium: return "Moderately smaller"
+        case .normal: return "VLC default — large on a phone"
+        case .large:  return "Larger than default"
         }
     }
 }

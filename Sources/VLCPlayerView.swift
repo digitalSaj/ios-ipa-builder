@@ -477,9 +477,7 @@ final class VLCEngine: ObservableObject {
     }
 
     private var mediaURL: URL?
-    private var pendingSeek: Float?
-    private var pendingAudioID: Int32?
-    private var pendingSubtitleID: Int32?
+    private var subtitleSizeApplied = false
 
     /// Set before `start(url:)`; applied once the stream has been parsed.
     var preferredAudio: PreferredLanguage = .english
@@ -563,9 +561,6 @@ final class VLCEngine: ObservableObject {
         // jumpier than a local file.
         media.addOption(":network-caching=2000")
         media.addOption(":http-reconnect")
-        if let scale = subtitleSize.mediaOption {
-            media.addOption(scale)
-        }
         // libvlc's own preferred-language selection, which works whenever the
         // file carries proper language tags. applyLanguagePreferences() is the
         // fallback for files that only put the language in the track title.
@@ -578,49 +573,18 @@ final class VLCEngine: ObservableObject {
         return media
     }
 
-    /// Subtitle scale is a media option, so it only takes effect when the media
-    /// is loaded. Reload in place and restore position and track choices, which
-    /// costs a short rebuffer but makes the setting actually apply mid-playback.
+    /// Applies subtitle size live.
+    ///
+    /// `setTextRendererFontSize:` targets the quartztext renderer on iOS and the
+    /// value is a divisor of video height, so it takes the divisor directly.
+    /// Dispatched through the Obj-C runtime because the method is iOS-only and
+    /// has moved between VLCKit releases; this compiles whatever the headers
+    /// declare and no-ops if it is ever absent.
     func applySubtitleSize() {
-        guard started, let url = mediaURL else { return }
-
-        pendingSeek = player.position
-        pendingAudioID = currentAudioID >= 0 ? currentAudioID : nil
-        pendingSubtitleID = currentSubtitleID
-
-        player.stop()
-        player.media = makeMedia(url)
-        player.play()
-        isPlaying = true
-        isBuffering = true
-
-        // Let the new media re-advertise its tracks.
-        audioTracks = []
-        subtitleTracks = []
-        appliedAudioPreference = true
-        appliedSubtitlePreference = true
-    }
-
-    /// Restores position and tracks after a reload, once playback is actually
-    /// running and the track list has repopulated.
-    private func resumeAfterReload() {
-        if let seek = pendingSeek, player.isPlaying, player.time.intValue > 0 || seek == 0 {
-            player.position = seek
-            pendingSeek = nil
-        }
-        guard pendingSeek == nil else { return }
-
-        if let audio = pendingAudioID, audioTracks.contains(where: { $0.id == audio }) {
-            player.currentAudioTrackIndex = audio
-            currentAudioID = audio
-            pendingAudioID = nil
-        }
-        if let sub = pendingSubtitleID,
-           sub < 0 || subtitleTracks.contains(where: { $0.id == sub }) {
-            player.currentVideoSubTitleIndex = sub
-            currentSubtitleID = sub
-            pendingSubtitleID = nil
-        }
+        let selector = NSSelectorFromString("setTextRendererFontSize:")
+        guard player.responds(to: selector) else { return }
+        _ = player.perform(selector, with: NSNumber(value: subtitleSize.divisor))
+        subtitleSizeApplied = true
     }
 
     func stop() {
@@ -664,6 +628,8 @@ final class VLCEngine: ObservableObject {
         appliedSubtitlePreference = true
         player.currentVideoSubTitleIndex = id
         currentSubtitleID = id
+        // Switching tracks can rebuild the renderer and lose the size.
+        if id >= 0 { applySubtitleSize() }
     }
 
     /// Runs once per file, as soon as tracks are known.
@@ -746,7 +712,10 @@ final class VLCEngine: ObservableObject {
         if !scaleApplied { applyScale() }
         refreshTracks()
         applyLanguagePreferences()
-        resumeAfterReload()
+
+        // quartztext only exists once rendering is under way, so the size is
+        // applied on the first playing tick rather than at start().
+        if !subtitleSizeApplied, player.isPlaying { applySubtitleSize() }
 
         let currentMs = Double(player.time.intValue)
         let totalMs = Double(player.media?.length.intValue ?? 0)

@@ -48,7 +48,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Subtitles")
                 } footer: {
-                    Text("Choose Off to start with subtitles disabled. Size is a percentage of VLC's own default, so Normal is exactly what VLC would render. Changing it mid-playback reloads the video at your current position, which pauses for a moment.")
+                    Text("Choose Off to start with subtitles disabled. Size is relative to the video height, matching VLC's own scale — Normal is VLC's default, which renders large on a phone. Changes apply instantly, including mid-playback.")
                 }
 
                 Section {
