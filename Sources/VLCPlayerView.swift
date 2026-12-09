@@ -478,6 +478,15 @@ final class VLCEngine: ObservableObject {
 
     private var mediaURL: URL?
     private var subtitleSizeApplied = false
+    private var liftedForSubtitles = false
+
+    /// Subtitles sit roughly this far above the bottom of the video frame.
+    private static let subtitleBand: CGFloat = 0.05
+    /// Breathing room to leave between subtitles and the screen edge.
+    private static let subtitleClearance: CGFloat = 12
+
+    /// True when a real subtitle track is selected ("Disable" is -1).
+    private var subtitlesVisible: Bool { currentSubtitleID >= 0 }
 
     /// Set before `start(url:)`; applied once the stream has been parsed.
     var preferredAudio: PreferredLanguage = .english
@@ -523,7 +532,17 @@ final class VLCEngine: ObservableObject {
             transform = .identity
         case .fill:
             let s = max(sx, sy)
-            transform = CGAffineTransform(scaleX: s, y: s)
+            let scaled = CGAffineTransform(scaleX: s, y: s)
+            // Fill crops equally top and bottom, and subtitles sit in the bottom
+            // of the frame — so they fall off the edge. Shift the picture up far
+            // enough to bring them back, but only while subtitles are actually
+            // on, so framing is untouched the rest of the time.
+            let lift = subtitlesVisible
+                ? subtitleLift(scaledHeight: fitted.height * s, boxHeight: box.height)
+                : 0
+            transform = lift > 0
+                ? scaled.concatenating(CGAffineTransform(translationX: 0, y: -lift))
+                : scaled
         case .stretch:
             transform = CGAffineTransform(scaleX: sx, y: sy)
         }
@@ -537,6 +556,19 @@ final class VLCEngine: ObservableObject {
         }
         applyingScale = false
         scaleApplied = true
+    }
+
+    /// Smallest upward shift that brings the subtitle band back on screen.
+    ///
+    /// Deliberately adaptive rather than a fixed fraction: a flat lift that suits
+    /// 16:9 leaves 4:3 content — which Fill crops far harder — still cut off,
+    /// while over-lifting 16:9 would throw away more of the top than necessary.
+    private func subtitleLift(scaledHeight: CGFloat, boxHeight: CGFloat) -> CGFloat {
+        let overflow = max(0, (scaledHeight - boxHeight) / 2)
+        guard overflow > 0 else { return 0 }
+        let band = scaledHeight * Self.subtitleBand
+        let tolerable = max(0, band - Self.subtitleClearance)
+        return min(overflow, max(0, overflow - tolerable))
     }
 
     func start(url: URL) {
@@ -716,6 +748,13 @@ final class VLCEngine: ObservableObject {
         // quartztext only exists once rendering is under way, so the size is
         // applied on the first playing tick rather than at start().
         if !subtitleSizeApplied, player.isPlaying { applySubtitleSize() }
+
+        // Toggling subtitles changes whether the Fill lift applies.
+        if liftedForSubtitles != subtitlesVisible {
+            liftedForSubtitles = subtitlesVisible
+            scaleApplied = false
+            applyScale(animated: true)
+        }
 
         let currentMs = Double(player.time.intValue)
         let totalMs = Double(player.media?.length.intValue ?? 0)
