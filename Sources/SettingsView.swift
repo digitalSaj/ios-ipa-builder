@@ -9,6 +9,7 @@ struct SettingsView: View {
     @AppStorage(PreferredLanguage.subtitleKey) private var preferredSubtitle: PreferredLanguage = .english
     @AppStorage("showAllFiles") private var showAllFiles = false
     @AppStorage("showArtwork") private var showArtwork = true
+    @AppStorage(BrowseLayout.storageKey) private var layout: BrowseLayout = .list
     @AppStorage("tmdbAPIKey") private var tmdbKey = ""
 
     private var version: String {
@@ -72,6 +73,11 @@ struct SettingsView: View {
                             Label(order.label, systemImage: order.symbol).tag(order)
                         }
                     }
+                    Picker("Layout", selection: $layout) {
+                        ForEach(BrowseLayout.allCases) { l in
+                            Label(l.label, systemImage: l.symbol).tag(l)
+                        }
+                    }
                     Toggle("Show non-media files", isOn: $showAllFiles)
                 } header: {
                     Text("Browsing")
@@ -97,7 +103,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Artwork")
                 } footer: {
-                    Text("TV posters come from TVmaze, which is free and needs no account. Films need a free TMDB key — create one at themoviedb.org and paste it here. Posters are cached on device and refresh monthly.")
+                    Text("TV posters come from TVmaze, which is free and needs no account. Films need a free TMDB key — create one at themoviedb.org and paste it here. Folders show the poster of something inside once you have opened them, using only what is already cached. Posters are cached on device and refresh monthly.")
                 }
 
                 Section {

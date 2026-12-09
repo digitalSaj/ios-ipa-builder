@@ -34,11 +34,45 @@ actor ArtworkCache {
     private let directory: URL
     private let maxBytes = 64 * 1024 * 1024
 
+    /// Folder identity -> the artwork key of something seen inside it, so a
+    /// folder can wear the poster of its contents once you have opened it.
+    private var folderIndex: [String: String] = [:]
+    private let folderIndexLimit = 3000
+    private var folderIndexURL: URL { directory.appendingPathComponent("folders.json") }
+
     init() {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         directory = caches.appendingPathComponent("Artwork", isDirectory: true)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         memory.countLimit = 200
+        if let data = try? Data(contentsOf: folderIndexURL),
+           let decoded = try? JSONDecoder().decode([String: String].self, from: data) {
+            folderIndex = decoded
+        }
+    }
+
+    // MARK: - Folder posters
+
+    /// Records that `key` is representative of `folder`.
+    func rememberFolderPoster(folder: String, key: String) {
+        guard !folder.isEmpty, !key.isEmpty, folderIndex[folder] != key else { return }
+        if folderIndex.count >= folderIndexLimit { folderIndex.removeAll() }
+        folderIndex[folder] = key
+        if let data = try? JSONEncoder().encode(folderIndex) {
+            try? data.write(to: folderIndexURL, options: .atomic)
+        }
+    }
+
+    /// Poster for a folder, strictly from what is already cached — never a
+    /// network call. A library can hold hundreds of folders, and looking each
+    /// one up on sight would hammer the artwork APIs into rate limiting.
+    func folderPoster(folder: String, folderName: String) -> UIImage? {
+        // The folder may be named after the show or film itself.
+        let nameKey = MediaNameParser.parse(folderName).queryKey
+        if !nameKey.isEmpty, let image = image(for: nameKey) { return image }
+        // Otherwise fall back to whatever we saw inside it last time.
+        if let key = folderIndex[folder], let image = image(for: key) { return image }
+        return nil
     }
 
     /// Filenames must be safe and stable for any title, so hash the key.
@@ -95,6 +129,7 @@ actor ArtworkCache {
             at: directory, includingPropertiesForKeys: nil) else { return }
         files.forEach { try? FileManager.default.removeItem(at: $0) }
         memory.removeAllObjects()
+        folderIndex.removeAll()
     }
 
     /// Drops the least recently used files once the cache exceeds its budget.
@@ -114,7 +149,7 @@ actor ArtworkCache {
         }
         guard total > maxBytes else { return }
 
-        for item in dated.sorted(by: { $0.date < $1.date }) {
+        for item in dated.sorted(by: { $0.date < $1.date }) where item.url != folderIndexURL {
             try? FileManager.default.removeItem(at: item.url)
             total -= item.size
             if total <= maxBytes / 2 { break }

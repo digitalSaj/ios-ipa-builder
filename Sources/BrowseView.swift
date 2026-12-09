@@ -10,6 +10,7 @@ struct BrowseView: View {
     @AppStorage(SortOrder.storageKey) private var sortOrder: SortOrder = .nameAZ
     @AppStorage("showAllFiles") private var showAllFiles = false
     @AppStorage("showArtwork") private var showArtwork = true
+    @AppStorage(BrowseLayout.storageKey) private var layout: BrowseLayout = .list
 
     @State private var items: [WebDAVItem] = []
     @State private var phase: Phase = .loading
@@ -32,6 +33,9 @@ struct BrowseView: View {
         }
         return sortOrder.sort(working)
     }
+
+    /// Stable identity for this folder across servers.
+    private var folderID: String { "\(server.id.uuidString)|\(path ?? server.normalizedBasePath)" }
 
     /// How many entries the media filter is holding back, for the footer note.
     private var hiddenCount: Int {
@@ -78,6 +82,13 @@ struct BrowseView: View {
                 }
             }
             Section {
+                Picker("Layout", selection: $layout) {
+                    ForEach(BrowseLayout.allCases) { l in
+                        Label(l.label, systemImage: l.symbol).tag(l)
+                    }
+                }
+            }
+            Section {
                 Toggle(isOn: $showAllFiles) {
                     Label("Show non-media files", systemImage: "doc")
                 }
@@ -100,6 +111,18 @@ struct BrowseView: View {
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .padding(.top, 48)
+                } else if layout == .grid {
+                    LazyVGrid(columns: gridColumns, spacing: 16) {
+                        ForEach(filtered) { item in
+                            cell(for: item)
+                        }
+                    }
+                    if hiddenCount > 0 {
+                        Text("\(hiddenCount) non-media file\(hiddenCount == 1 ? "" : "s") hidden")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                            .padding(.top, 6)
+                    }
                 } else {
                     ForEach(filtered) { item in
                         row(for: item)
@@ -116,6 +139,29 @@ struct BrowseView: View {
             .padding(.vertical, 8)
         }
         .searchable(text: $search, prompt: "Filter this folder")
+    }
+
+    private var gridColumns: [GridItem] {
+        [GridItem(.adaptive(minimum: 104, maximum: 160), spacing: 14, alignment: .top)]
+    }
+
+    @ViewBuilder
+    private func cell(for item: WebDAVItem) -> some View {
+        if item.isDirectory {
+            NavigationLink(value: BrowseRoute(serverID: server.id,
+                                              path: item.href,
+                                              title: item.name)) {
+                PosterCell(item: item, folderID: folderID, artwork: showArtwork)
+            }
+            .buttonStyle(.plain)
+        } else {
+            Button {
+                open(item)
+            } label: {
+                PosterCell(item: item, folderID: folderID, artwork: showArtwork)
+            }
+            .buttonStyle(.plain)
+        }
     }
 
     @ViewBuilder
@@ -158,30 +204,12 @@ private struct ItemRow: View {
     let item: WebDAVItem
     var highlightDate = false
     var artwork = true
-
-    @State private var poster: UIImage?
-
-    /// Only video files are worth a poster lookup.
-    private var wantsArtwork: Bool {
-        artwork && !item.isDirectory && item.kind == .video
-    }
+    var folderID = ""
 
     var body: some View {
         HStack(spacing: 12) {
-            if let poster {
-                Image(uiImage: poster)
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-                    .frame(width: 38, height: 54)
-                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5)
-                    )
-                    .transition(.opacity)
-            } else {
-                IconBadge(symbol: item.kind.symbol, tint: Theme.tint(for: item.kind))
-            }
+            MediaThumb(item: item, folderID: folderID, enabled: artwork, cornerRadius: 6)
+                .frame(width: 38, height: 54)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.name)
@@ -228,12 +256,51 @@ private struct ItemRow: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-        .task(id: item.id) {
-            guard wantsArtwork else { return }
-            let name = MediaNameParser.parse(item.name)
-            let image = await ArtworkService.shared.poster(for: name)
-            guard !Task.isCancelled else { return }
-            withAnimation(.easeIn(duration: 0.2)) { poster = image }
+    }
+}
+
+/// Grid cell: poster above, name below.
+private struct PosterCell: View {
+    let item: WebDAVItem
+    let folderID: String
+    var artwork = true
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ZStack(alignment: .bottomTrailing) {
+                MediaThumb(item: item, folderID: folderID, enabled: artwork, cornerRadius: 10)
+                    .frame(maxWidth: .infinity)
+                    // Poster proportions; folders get the same shape so rows
+                    // stay aligned regardless of what each entry is.
+                    .aspectRatio(2.0 / 3.0, contentMode: .fit)
+
+                badge
+                    .padding(6)
+            }
+
+            Text(item.name)
+                .font(.caption2)
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder
+    private var badge: some View {
+        if item.isDirectory {
+            Image(systemName: "folder.fill")
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(.white)
+                .padding(5)
+                .background(.black.opacity(0.45), in: Circle())
+        } else if item.engine != .none {
+            Image(systemName: "play.fill")
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(.white)
+                .padding(5)
+                .background(.black.opacity(0.45), in: Circle())
         }
     }
 }
