@@ -1,25 +1,34 @@
 import Foundation
 
-/// Subtitle text size, expressed the way libvlc does it: a divisor of the video
-/// height. A bigger divisor means smaller text, and because it is relative, the
-/// result looks the same on a 720p file and a 4K one.
+/// Subtitle text size, as a percentage of whatever VLC would render by default.
+///
+/// Earlier versions mixed two mechanisms — `freetype-rel-fontsize` (a divisor of
+/// the video height) set at load, and `setTextRendererFontSize:` (absolute
+/// pixels) at runtime. Absolute overrides relative in libvlc, so the two fought
+/// and the result tracked neither setting. One mechanism now, and `normal`
+/// deliberately sets nothing at all, so it is exactly VLC's own default.
 enum SubtitleSize: String, CaseIterable, Identifiable {
     case tiny
     case small
     case normal
     case large
 
-    static let storageKey = "subtitleSize"
+    static let storageKey = "subtitleSizeV2"
     var id: String { rawValue }
 
-    /// libvlc's own scale: 20 = Smaller, 18 = Small, 16 = Normal, 12 = Large.
-    var divisor: Int {
+    /// Percentage for libvlc's `sub-text-scale` (valid range 10–500).
+    var scalePercent: Int {
         switch self {
-        case .tiny:   return 26
-        case .small:  return 20
-        case .normal: return 16
-        case .large:  return 12
+        case .tiny:   return 50
+        case .small:  return 70
+        case .normal: return 100
+        case .large:  return 130
         }
+    }
+
+    /// Nil at 100%: leaving the option off guarantees stock VLC sizing.
+    var mediaOption: String? {
+        scalePercent == 100 ? nil : ":sub-text-scale=\(scalePercent)"
     }
 
     var label: String {
@@ -33,16 +42,10 @@ enum SubtitleSize: String, CaseIterable, Identifiable {
 
     var detail: String {
         switch self {
-        case .tiny:   return "Smallest"
-        case .small:  return "Smaller than default"
+        case .tiny:   return "50% of normal"
+        case .small:  return "70% of normal"
         case .normal: return "VLC default"
-        case .large:  return "Larger"
+        case .large:  return "130% of normal"
         }
-    }
-
-    /// Absolute pixel size for a given video height, for changing size mid-playback.
-    func pixelSize(forVideoHeight height: CGFloat) -> Int {
-        let base = height > 1 ? height : 1080
-        return max(8, Int(base / CGFloat(divisor)))
     }
 }

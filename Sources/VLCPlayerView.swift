@@ -153,11 +153,33 @@ struct VLCPlayerView: View {
     // MARK: - Controls
 
     private var controls: some View {
-        VStack {
-            topBar
-            Spacer()
-            bottomBar
+        ZStack {
+            // Centre play/pause sits in its own layer so the bars keep their
+            // own layout and the thumb reach stays in the middle of the screen.
+            playPauseButton
+
+            VStack {
+                topBar
+                Spacer()
+                bottomBar
+            }
         }
+    }
+
+    private var playPauseButton: some View {
+        Button {
+            engine.togglePlay()
+            revealControls()
+        } label: {
+            Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill")
+                .font(.system(size: 42, weight: .semibold))
+                .foregroundStyle(.white)
+                // play.fill is visually left-heavy; nudge it back to centre.
+                .offset(x: engine.isPlaying ? 0 : 3)
+                .frame(width: 104, height: 104)
+                .glassCircle()
+        }
+        .accessibilityLabel(engine.isPlaying ? "Pause" : "Play")
     }
 
     private var topBar: some View {
@@ -199,18 +221,6 @@ struct VLCPlayerView: View {
 
     private var bottomBar: some View {
         VStack(spacing: 12) {
-            Button {
-                engine.togglePlay()
-                revealControls()
-            } label: {
-                Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 26, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 60, height: 60)
-                    .glassCircle()
-            }
-            .accessibilityLabel(engine.isPlaying ? "Pause" : "Play")
-
             HStack(spacing: 10) {
                 Text(Self.time(engine.currentSeconds))
                 Slider(value: Binding(
@@ -466,6 +476,11 @@ final class VLCEngine: ObservableObject {
         }
     }
 
+    private var mediaURL: URL?
+    private var pendingSeek: Float?
+    private var pendingAudioID: Int32?
+    private var pendingSubtitleID: Int32?
+
     /// Set before `start(url:)`; applied once the stream has been parsed.
     var preferredAudio: PreferredLanguage = .english
     var preferredSubtitle: PreferredLanguage = .english
@@ -529,15 +544,28 @@ final class VLCEngine: ObservableObject {
     func start(url: URL) {
         guard !started else { return }
         started = true
+        mediaURL = url
 
+        player.media = makeMedia(url)
+        player.play()
+        isPlaying = true
+
+        ticker = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.tick() }
+        }
+    }
+
+    /// Every media object is built here, so the options applied at first play and
+    /// after a reload can never drift apart.
+    private func makeMedia(_ url: URL) -> VLCMedia {
         let media = VLCMedia(url: url)
         // A larger network cache smooths playback over WebDAV, which is far
         // jumpier than a local file.
         media.addOption(":network-caching=2000")
         media.addOption(":http-reconnect")
-        // Sets subtitle size correctly from the first frame; the runtime call in
-        // applySubtitleSize() handles changes made during playback.
-        media.addOption(":freetype-rel-fontsize=\(subtitleSize.divisor)")
+        if let scale = subtitleSize.mediaOption {
+            media.addOption(scale)
+        }
         // libvlc's own preferred-language selection, which works whenever the
         // file carries proper language tags. applyLanguagePreferences() is the
         // fallback for files that only put the language in the track title.
@@ -547,12 +575,51 @@ final class VLCEngine: ObservableObject {
         if let subs = preferredSubtitle.optionValue {
             media.addOption(":sub-language=\(subs)")
         }
-        player.media = media
+        return media
+    }
+
+    /// Subtitle scale is a media option, so it only takes effect when the media
+    /// is loaded. Reload in place and restore position and track choices, which
+    /// costs a short rebuffer but makes the setting actually apply mid-playback.
+    func applySubtitleSize() {
+        guard started, let url = mediaURL else { return }
+
+        pendingSeek = player.position
+        pendingAudioID = currentAudioID >= 0 ? currentAudioID : nil
+        pendingSubtitleID = currentSubtitleID
+
+        player.stop()
+        player.media = makeMedia(url)
         player.play()
         isPlaying = true
+        isBuffering = true
 
-        ticker = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.tick() }
+        // Let the new media re-advertise its tracks.
+        audioTracks = []
+        subtitleTracks = []
+        appliedAudioPreference = true
+        appliedSubtitlePreference = true
+    }
+
+    /// Restores position and tracks after a reload, once playback is actually
+    /// running and the track list has repopulated.
+    private func resumeAfterReload() {
+        if let seek = pendingSeek, player.isPlaying, player.time.intValue > 0 || seek == 0 {
+            player.position = seek
+            pendingSeek = nil
+        }
+        guard pendingSeek == nil else { return }
+
+        if let audio = pendingAudioID, audioTracks.contains(where: { $0.id == audio }) {
+            player.currentAudioTrackIndex = audio
+            currentAudioID = audio
+            pendingAudioID = nil
+        }
+        if let sub = pendingSubtitleID,
+           sub < 0 || subtitleTracks.contains(where: { $0.id == sub }) {
+            player.currentVideoSubTitleIndex = sub
+            currentSubtitleID = sub
+            pendingSubtitleID = nil
         }
     }
 
@@ -582,20 +649,6 @@ final class VLCEngine: ObservableObject {
 
     func seek(toFraction f: Double) {
         player.position = Float(max(0, min(1, f)))
-    }
-
-    /// Changes subtitle size during playback.
-    ///
-    /// Dispatched through the Obj-C runtime on purpose: `setTextRendererFontSize:`
-    /// is iOS-only and has moved around between VLCKit releases, so calling it
-    /// this way compiles whatever the headers declare and simply does nothing if
-    /// the method is absent — in which case the media option still governs the
-    /// next file played.
-    func applySubtitleSize() {
-        let selector = NSSelectorFromString("setTextRendererFontSize:")
-        guard player.responds(to: selector) else { return }
-        let px = subtitleSize.pixelSize(forVideoHeight: player.videoSize.height)
-        _ = player.perform(selector, with: NSNumber(value: px))
     }
 
     // MARK: - Track selection
@@ -690,12 +743,10 @@ final class VLCEngine: ObservableObject {
         isBuffering = (state == .buffering || state == .opening) && !player.isPlaying
 
         // videoSize is only populated once decoding starts.
-        if !scaleApplied {
-            applyScale()
-            if scaleApplied { applySubtitleSize() }
-        }
+        if !scaleApplied { applyScale() }
         refreshTracks()
         applyLanguagePreferences()
+        resumeAfterReload()
 
         let currentMs = Double(player.time.intValue)
         let totalMs = Double(player.media?.length.intValue ?? 0)
