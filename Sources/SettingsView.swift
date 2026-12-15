@@ -10,6 +10,7 @@ struct SettingsView: View {
     @AppStorage("showAllFiles") private var showAllFiles = false
     @AppStorage("showArtwork") private var showArtwork = true
     @AppStorage(BrowseLayout.storageKey) private var layout: BrowseLayout = .list
+    @AppStorage(ResumeBehavior.storageKey) private var resumeBehavior: ResumeBehavior = .ask
     @AppStorage("tmdbAPIKey") private var tmdbKey = ""
 
     private var version: String {
@@ -21,6 +22,19 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    Picker("When reopening a video", selection: $resumeBehavior) {
+                        ForEach(ResumeBehavior.allCases) { b in
+                            Text(b.label).tag(b)
+                        }
+                    }
+                    .pickerStyle(.inline)
+                } header: {
+                    Text("Resume")
+                } footer: {
+                    Text("Positions are saved per file, so each episode is tracked separately. Anything past 95% counts as watched and starts over.")
+                }
+
                 Section {
                     Picker("Audio language", selection: $preferredAudio) {
                         ForEach(PreferredLanguage.audioCases) { lang in

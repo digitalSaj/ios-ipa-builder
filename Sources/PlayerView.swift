@@ -9,10 +9,44 @@ struct PlayerRouter: View {
     let password: String
     let item: WebDAVItem
 
+    @AppStorage(ResumeBehavior.storageKey) private var resumeBehavior: ResumeBehavior = .ask
+    @State private var decided = false
+    @State private var startAt: Double = 0
+
+    private var context: PlaybackContext { PlaybackContext(server: server, item: item) }
+
+    private var saved: PlaybackRecord? {
+        let record = PlaybackStore.shared.record(forKey: context.fileKey)
+        return (record?.isResumable ?? false) ? record : nil
+    }
+
     var body: some View {
+        Group {
+            if let saved, !decided, resumeBehavior == .ask {
+                ResumePrompt(record: saved) { resume in
+                    startAt = resume ? saved.fraction : 0
+                    decided = true
+                }
+            } else {
+                player
+            }
+        }
+        .onAppear {
+            guard !decided else { return }
+            switch resumeBehavior {
+            case .ask:     break
+            case .resume:  startAt = saved?.fraction ?? 0; decided = true
+            case .restart: startAt = 0; decided = true
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var player: some View {
         switch item.engine {
         case .native:
-            NativePlayerView(server: server, password: password, item: item)
+            NativePlayerView(server: server, password: password,
+                             item: item, context: context, startAt: startAt)
         case .vlc:
             vlcPlayer
         case .none:
@@ -24,11 +58,65 @@ struct PlayerRouter: View {
     private var vlcPlayer: some View {
         let client = WebDAVClient(server: server, password: password)
         if let url = client.authenticatedURL(forPath: item.href) {
-            VLCPlayerView(url: url, title: item.name)
+            VLCPlayerView(url: url, title: item.name,
+                          context: context, startAt: startAt)
         } else {
             Color.black.ignoresSafeArea()
                 .overlay(Text("Invalid file URL").foregroundStyle(.white))
         }
+    }
+}
+
+/// Asked once per file, before playback starts.
+private struct ResumePrompt: View {
+    let record: PlaybackRecord
+    let choose: (Bool) -> Void
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            VStack(spacing: 20) {
+                Text(record.title ?? record.name)
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(3)
+
+                VStack(spacing: 6) {
+                    ProgressView(value: record.fraction)
+                        .tint(Theme.accent)
+                        .frame(maxWidth: 260)
+                    Text("Stopped at \(Self.time(record.seconds)) of \(Self.time(record.duration))")
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.7))
+                }
+
+                HStack(spacing: 12) {
+                    Button { choose(false) } label: {
+                        Label("Start over", systemImage: "gobackward")
+                            .padding(.horizontal, 14).padding(.vertical, 11)
+                    }
+                    .foregroundStyle(.white)
+                    .background(.white.opacity(0.14), in: Capsule())
+
+                    Button { choose(true) } label: {
+                        Label("Resume", systemImage: "play.fill")
+                            .fontWeight(.semibold)
+                            .padding(.horizontal, 18).padding(.vertical, 11)
+                    }
+                    .foregroundStyle(.white)
+                    .background(Theme.accentGradient, in: Capsule())
+                }
+            }
+            .padding(28)
+        }
+    }
+
+    private static func time(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds > 0 else { return "0:00" }
+        let t = Int(seconds), h = t / 3600, m = (t % 3600) / 60, s = t % 60
+        return h > 0 ? String(format: "%d:%02d:%02d", h, m, s)
+                     : String(format: "%d:%02d", m, s)
     }
 }
 
@@ -37,6 +125,8 @@ struct NativePlayerView: View {
     let server: WebDAVServer
     let password: String
     let item: WebDAVItem
+    var context: PlaybackContext?
+    var startAt: Double = 0
 
     @Environment(\.dismiss) private var dismiss
     @AppStorage(VideoScaleMode.storageKey) private var scaleMode: VideoScaleMode = .fill
@@ -68,6 +158,7 @@ struct NativePlayerView: View {
         }
         .onDisappear {
             hideTask?.cancel()
+            saveProgress()
             player?.pause()
             player = nil
         }
@@ -94,6 +185,21 @@ struct NativePlayerView: View {
             }
         }
         .onChange(of: scaleMode) { _ in revealChrome() }
+    }
+
+    private func saveProgress() {
+        guard let context, let player,
+              let duration = player.currentItem?.duration.seconds,
+              duration.isFinite, duration > 0 else { return }
+        let seconds = player.currentTime().seconds
+        guard seconds.isFinite, seconds > 0 else { return }
+
+        PlaybackStore.shared.update(
+            PlaybackRecord(fileKey: context.fileKey, serverID: context.serverID,
+                           href: context.href, name: context.name,
+                           mediaKey: context.mediaKey, imdbID: context.imdbID,
+                           title: context.title, seconds: seconds,
+                           duration: duration, updatedAt: Date()))
     }
 
     // MARK: - Chrome auto-hide
@@ -171,6 +277,26 @@ struct NativePlayerView: View {
         p.allowsExternalPlayback = true
         player = p
         p.play()
+
+        if startAt > 0 {
+            // Duration is unknown until the asset loads, so seek once it is.
+            Task { @MainActor in
+                for _ in 0..<40 {
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                    let duration = playerItem.duration.seconds
+                    if duration.isFinite, duration > 0 {
+                        await p.seek(to: CMTime(seconds: duration * startAt, preferredTimescale: 600))
+                        return
+                    }
+                }
+            }
+        }
+
+        // Periodic progress save; 5s is frequent enough to lose nothing useful.
+        p.addPeriodicTimeObserver(forInterval: CMTime(seconds: 5, preferredTimescale: 1),
+                                  queue: .main) { _ in
+            saveProgress()
+        }
 
         observeFailure(playerItem)
     }

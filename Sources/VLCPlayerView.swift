@@ -8,6 +8,8 @@ import VLCKitSPM
 struct VLCPlayerView: View {
     let url: URL
     let title: String
+    var context: PlaybackContext?
+    var startAt: Double = 0
 
     @Environment(\.dismiss) private var dismiss
     @AppStorage(VideoScaleMode.storageKey) private var scaleMode: VideoScaleMode = .fill
@@ -61,12 +63,15 @@ struct VLCPlayerView: View {
             engine.subtitleSize = subtitleSize
             engine.preferredAudio = preferredAudio
             engine.preferredSubtitle = preferredSubtitle
+            engine.startAt = startAt
+            engine.onProgress = saveProgress
             engine.start(url: url)
             scheduleAutoHide()
         }
         .onDisappear {
             hideTask?.cancel()
             flashTask?.cancel()
+            saveProgress(engine.currentSeconds, engine.totalSeconds)
             engine.stop()
         }
         .onChange(of: scaleMode) { newValue in
@@ -355,6 +360,16 @@ struct VLCPlayerView: View {
         .padding(34)
     }
 
+    private func saveProgress(_ seconds: Double, _ duration: Double) {
+        guard let context, duration > 1, seconds > 0 else { return }
+        PlaybackStore.shared.update(
+            PlaybackRecord(fileKey: context.fileKey, serverID: context.serverID,
+                           href: context.href, name: context.name,
+                           mediaKey: context.mediaKey, imdbID: context.imdbID,
+                           title: context.title, seconds: seconds,
+                           duration: duration, updatedAt: Date()))
+    }
+
     // MARK: - Auto-hide
 
     private func revealControls() {
@@ -478,6 +493,13 @@ final class VLCEngine: ObservableObject {
 
     private var mediaURL: URL?
     private var subtitleSizeApplied = false
+
+    /// Fraction to resume from, applied once the stream reports a duration.
+    var startAt: Double = 0
+    private var startApplied = false
+    /// Called every few seconds with (seconds, duration).
+    var onProgress: ((Double, Double) -> Void)?
+    private var lastSave = Date.distantPast
     private var liftedForSubtitles = false
 
     /// Subtitles sit roughly this far above the bottom of the video frame.
@@ -761,5 +783,16 @@ final class VLCEngine: ObservableObject {
         currentSeconds = currentMs / 1000
         totalSeconds = totalMs / 1000
         progress = totalMs > 0 ? min(1, currentMs / totalMs) : Double(player.position)
+
+        // Resume once libvlc knows how long the file is.
+        if !startApplied, startAt > 0, totalMs > 0, player.isPlaying {
+            startApplied = true
+            player.position = Float(min(0.99, startAt))
+        }
+
+        if Date().timeIntervalSince(lastSave) > 5, totalSeconds > 1, currentSeconds > 0 {
+            lastSave = Date()
+            onProgress?(currentSeconds, totalSeconds)
+        }
     }
 }

@@ -5,6 +5,7 @@ struct ServerListView: View {
     @State private var editing: WebDAVServer?
     @State private var addingNew = false
     @State private var showSettings = false
+    @State private var playing: (server: WebDAVServer, item: WebDAVItem)?
     @State private var routes: [BrowseRoute] = []
     @State private var didRestore = false
 
@@ -105,6 +106,22 @@ struct ServerListView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
+
+                RecentlyPlayedView(servers: store.servers) { server, item in
+                    playing = (server, item)
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 20)
+            }
+            .fullScreenCover(isPresented: Binding(
+                get: { playing != nil },
+                set: { if !$0 { playing = nil } }
+            )) {
+                if let playing {
+                    PlayerRouter(server: playing.server,
+                                 password: store.password(for: playing.server),
+                                 item: playing.item)
+                }
             }
         }
     }

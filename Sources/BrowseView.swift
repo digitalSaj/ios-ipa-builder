@@ -16,6 +16,7 @@ struct BrowseView: View {
     @State private var phase: Phase = .loading
     @State private var search = ""
     @State private var playing: WebDAVItem?
+    @State private var fixingMatch: WebDAVItem?
 
     enum Phase: Equatable {
         case loading, loaded, failed(String)
@@ -67,6 +68,9 @@ struct BrowseView: View {
             if phase == .loading { await load() }
         }
         .refreshable { await load() }
+        .sheet(item: $fixingMatch) { item in
+            MediaPickerView(fileName: item.name)
+        }
         .fullScreenCover(item: $playing) { item in
             PlayerRouter(server: server,
                          password: store.password(for: server),
@@ -161,6 +165,7 @@ struct BrowseView: View {
                 PosterCell(item: item, folderID: folderID, artwork: showArtwork)
             }
             .buttonStyle(.plain)
+            .contextMenu { matchMenu(for: item) }
         }
     }
 

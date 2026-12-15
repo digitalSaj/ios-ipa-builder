@@ -23,6 +23,7 @@ struct MediaThumb: View {
     var cornerRadius: CGFloat = 8
 
     @State private var poster: UIImage?
+    @AppStorage(MatchOverrides.versionKey) private var artworkVersion = 0
 
     private var shape: RoundedRectangle {
         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -40,7 +41,7 @@ struct MediaThumb: View {
         }
         .clipShape(shape)
         .overlay(shape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
-        .task(id: item.id) { await load() }
+        .task(id: "\(item.id)-\(artworkVersion)") { await load() }
     }
 
     private var placeholder: some View {
