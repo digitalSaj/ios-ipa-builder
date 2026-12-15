@@ -254,8 +254,22 @@ actor ArtworkService {
     }
 
     private func download(_ url: URL) async throws -> Data? {
+        // Metadata hosts are the rate-limited ones; images come from CDNs.
+        let host = url.host ?? ""
+        let isAPI = host.hasPrefix("api.")
+        await (isAPI ? Limiters.api : Limiters.images).wait()
+
         let (data, response) = try await session.data(from: url)
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { return nil }
+        guard let http = response as? HTTPURLResponse else { return nil }
+
+        if http.statusCode == 429 {
+            // Honour Retry-After when offered; otherwise back off generously.
+            let retry = (http.value(forHTTPHeaderField: "Retry-After")
+                            .flatMap(Double.init)) ?? 15
+            await Limiters.api.backOff(retry)
+            return nil
+        }
+        guard http.statusCode == 200 else { return nil }
         return data
     }
 

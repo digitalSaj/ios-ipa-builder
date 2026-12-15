@@ -13,12 +13,14 @@ struct BrowseView: View {
     @AppStorage(BrowseLayout.storageKey) private var layout: BrowseLayout = .list
     @AppStorage("hideWatched") private var hideWatched = false
     @ObservedObject private var playback = PlaybackStore.shared
+    @ObservedObject private var backfill = PosterBackfill.shared
 
     @State private var items: [WebDAVItem] = []
     @State private var phase: Phase = .loading
     @State private var search = ""
     @State private var playing: WebDAVItem?
     @State private var fixingMatch: WebDAVItem?
+    @State private var backfillNote: String?
 
     enum Phase: Equatable {
         case loading, loaded, failed(String)
@@ -73,6 +75,13 @@ struct BrowseView: View {
                 list
             }
         }
+        .safeAreaInset(edge: .bottom) {
+            if backfill.isRunning || backfill.finishedMessage != nil || backfillNote != nil {
+                BackfillBar(backfill: backfill, note: $backfillNote)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 8)
+            }
+        }
         .navigationTitle(title ?? server.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -117,6 +126,16 @@ struct BrowseView: View {
                 }
                 Toggle(isOn: $hideWatched) {
                     Label("Hide watched", systemImage: "checkmark.circle")
+                }
+            }
+            if showArtwork, filtered.contains(where: { $0.isDirectory }) {
+                Section {
+                    Button {
+                        Task { await startBackfill() }
+                    } label: {
+                        Label("Update missing posters", systemImage: "square.stack.3d.up")
+                    }
+                    .disabled(backfill.isRunning)
                 }
                 Toggle(isOn: $showArtwork) {
                     Label("Show poster art", systemImage: "photo")
@@ -245,6 +264,26 @@ struct BrowseView: View {
     private func open(_ item: WebDAVItem) {
         guard item.engine != .none else { return }
         playing = item
+    }
+
+    /// Queues folders with no artwork yet. Checking the cache first means an
+    /// already-complete folder starts nothing at all.
+    private func startBackfill() async {
+        var pending: [WebDAVItem] = []
+        for item in filtered where item.isDirectory {
+            let id = "\(server.id.uuidString)|\(item.href)"
+            if await ArtworkCache.shared.folderPoster(folder: id, folderName: item.name) == nil {
+                pending.append(item)
+            }
+        }
+        guard !pending.isEmpty else {
+            backfillNote = "Every folder already has a poster."
+            return
+        }
+        backfill.start(server: server,
+                       password: store.password(for: server),
+                       folders: pending,
+                       folderScope: server.id.uuidString)
     }
 
     private func load() async {
@@ -388,5 +427,56 @@ private struct ErrorState: View {
                 .padding(.top, 4)
         }
         .padding(30)
+    }
+}
+
+/// Progress for the poster backfill. Deliberately an inset rather than a sheet:
+/// the work is slow by design, so browsing should carry on during it.
+private struct BackfillBar: View {
+    @ObservedObject var backfill: PosterBackfill
+    @Binding var note: String?
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if backfill.isRunning {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack {
+                        Text("Updating posters")
+                            .font(.caption.weight(.semibold))
+                        Spacer()
+                        Text("\(backfill.processed)/\(backfill.total)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    ProgressView(value: backfill.progress)
+                        .tint(Theme.accent)
+                    Text(backfill.currentName)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Button("Stop") { backfill.cancel() }
+                    .font(.caption.weight(.semibold))
+            } else {
+                Text(note ?? backfill.finishedMessage ?? "")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button {
+                    note = nil
+                    backfill.clearFinished()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(12)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+        )
     }
 }
