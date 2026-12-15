@@ -10,6 +10,7 @@ struct VLCPlayerView: View {
     let title: String
     var context: PlaybackContext?
     var startAt: Double = 0
+    var onEnded: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @AppStorage(VideoScaleMode.storageKey) private var scaleMode: VideoScaleMode = .fill
@@ -65,6 +66,7 @@ struct VLCPlayerView: View {
             engine.preferredSubtitle = preferredSubtitle
             engine.startAt = startAt
             engine.onProgress = saveProgress
+            engine.onEnded = { onEnded?() }
             engine.start(url: url)
             scheduleAutoHide()
         }
@@ -499,6 +501,9 @@ final class VLCEngine: ObservableObject {
     private var startApplied = false
     /// Called every few seconds with (seconds, duration).
     var onProgress: ((Double, Double) -> Void)?
+    /// Called once when the file plays to its end.
+    var onEnded: (() -> Void)?
+    private var endReported = false
     private var lastSave = Date.distantPast
     private var liftedForSubtitles = false
 
@@ -756,6 +761,14 @@ final class VLCEngine: ObservableObject {
             errorMessage = "libvlc could not open this stream. Check that the file is readable and the credentials are correct."
             isBuffering = false
             ticker?.invalidate()
+            return
+        }
+
+        if state == .ended, !endReported {
+            endReported = true
+            onProgress?(totalSeconds, totalSeconds)
+            ticker?.invalidate()
+            onEnded?()
             return
         }
 

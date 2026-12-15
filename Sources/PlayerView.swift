@@ -8,12 +8,42 @@ struct PlayerRouter: View {
     let server: WebDAVServer
     let password: String
     let item: WebDAVItem
+    /// Playable siblings in display order, for auto-play. Empty disables it.
+    var queue: [WebDAVItem] = []
 
+    @Environment(\.dismiss) private var dismiss
     @AppStorage(ResumeBehavior.storageKey) private var resumeBehavior: ResumeBehavior = .ask
+    @AppStorage("autoPlayNext") private var autoPlayNext = true
     @State private var decided = false
     @State private var startAt: Double = 0
+    @State private var current: WebDAVItem?
 
-    private var context: PlaybackContext { PlaybackContext(server: server, item: item) }
+    private var playingItem: WebDAVItem { current ?? item }
+    private var context: PlaybackContext { PlaybackContext(server: server, item: playingItem) }
+
+    /// The next playable sibling after the one on screen.
+    private var nextItem: WebDAVItem? {
+        guard autoPlayNext,
+              let i = queue.firstIndex(where: { $0.href == playingItem.href }),
+              i + 1 < queue.count else { return nil }
+        return queue[i + 1]
+    }
+
+    /// Called when a file plays to its end.
+    private func advance() {
+        // Finishing counts as watched even if the last 5% was skipped.
+        PlaybackStore.shared.setWatched(true, context: context)
+        guard let next = nextItem else {
+            dismiss()
+            return
+        }
+        // No resume prompt mid-binge: pick up any saved position silently.
+        let nextContext = PlaybackContext(server: server, item: next)
+        let saved = PlaybackStore.shared.record(forKey: nextContext.fileKey)
+        startAt = (saved?.isResumable ?? false) ? saved!.fraction : 0
+        decided = true
+        current = next
+    }
 
     private var saved: PlaybackRecord? {
         let record = PlaybackStore.shared.record(forKey: context.fileKey)
@@ -43,10 +73,12 @@ struct PlayerRouter: View {
 
     @ViewBuilder
     private var player: some View {
-        switch item.engine {
+        switch playingItem.engine {
         case .native:
             NativePlayerView(server: server, password: password,
-                             item: item, context: context, startAt: startAt)
+                             item: playingItem, context: context,
+                             startAt: startAt, onEnded: advance)
+            .id(playingItem.href)
         case .vlc:
             vlcPlayer
         case .none:
@@ -57,9 +89,10 @@ struct PlayerRouter: View {
     @ViewBuilder
     private var vlcPlayer: some View {
         let client = WebDAVClient(server: server, password: password)
-        if let url = client.authenticatedURL(forPath: item.href) {
-            VLCPlayerView(url: url, title: item.name,
-                          context: context, startAt: startAt)
+        if let url = client.authenticatedURL(forPath: playingItem.href) {
+            VLCPlayerView(url: url, title: playingItem.name,
+                          context: context, startAt: startAt, onEnded: advance)
+                .id(playingItem.href)
         } else {
             Color.black.ignoresSafeArea()
                 .overlay(Text("Invalid file URL").foregroundStyle(.white))
@@ -127,6 +160,7 @@ struct NativePlayerView: View {
     let item: WebDAVItem
     var context: PlaybackContext?
     var startAt: Double = 0
+    var onEnded: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @AppStorage(VideoScaleMode.storageKey) private var scaleMode: VideoScaleMode = .fill
@@ -299,6 +333,18 @@ struct NativePlayerView: View {
         }
 
         observeFailure(playerItem)
+        observeEnd(playerItem)
+    }
+
+    private func observeEnd(_ playerItem: AVPlayerItem) {
+        NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: playerItem,
+            queue: .main
+        ) { _ in
+            saveProgress()
+            onEnded?()
+        }
     }
 
     private func observeFailure(_ playerItem: AVPlayerItem) {

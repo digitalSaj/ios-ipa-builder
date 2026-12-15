@@ -11,6 +11,13 @@ struct MediaName: Equatable {
 
     var isEpisodic: Bool { season != nil || airDate != nil }
 
+    /// Distinct key per episode, so each gets its own still and title.
+    var episodeKey: String? {
+        if let season, let episode { return "\(queryKey)|s\(season)e\(episode)" }
+        if let airDate { return "\(queryKey)|d\(airDate)" }
+        return nil
+    }
+
     /// Cache and lookup key — stable across the junk that varies per release.
     var queryKey: String {
         var parts = [title.lowercased()]

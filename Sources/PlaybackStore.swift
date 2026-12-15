@@ -29,6 +29,8 @@ struct PlaybackRecord: Codable, Identifiable, Equatable {
     var seconds: Double
     var duration: Double
     var updatedAt: Date
+    /// Explicit user choice; nil means "infer from progress".
+    var watchedFlag: Bool? = nil
 
     var id: String { fileKey }
 
@@ -41,8 +43,11 @@ struct PlaybackRecord: Codable, Identifiable, Equatable {
     /// is worse than just starting over.
     var isFinished: Bool { fraction >= 0.95 }
 
+    /// A manual mark always wins over inferred progress.
+    var isWatched: Bool { watchedFlag ?? isFinished }
+
     /// Below 30 seconds there is nothing meaningful to return to.
-    var isResumable: Bool { seconds > 30 && !isFinished }
+    var isResumable: Bool { seconds > 30 && !isFinished && watchedFlag != true }
 
     var item: WebDAVItem {
         WebDAVItem(href: href, name: name, isDirectory: false,
@@ -108,6 +113,25 @@ final class PlaybackStore: ObservableObject {
         records.sort { $0.updatedAt > $1.updatedAt }
         if records.count > limit { records.removeLast(records.count - limit) }
         persist()
+    }
+
+    /// Marks watched or unwatched, creating a record for files never opened.
+    func setWatched(_ watched: Bool, context: PlaybackContext) {
+        var record = record(forKey: context.fileKey)
+            ?? PlaybackRecord(fileKey: context.fileKey, serverID: context.serverID,
+                              href: context.href, name: context.name,
+                              mediaKey: context.mediaKey, imdbID: context.imdbID,
+                              title: context.title, seconds: 0, duration: 0,
+                              updatedAt: Date())
+        record.watchedFlag = watched
+        // Unwatching should also clear a stale resume point.
+        if !watched { record.seconds = 0 }
+        record.updatedAt = Date()
+        update(record)
+    }
+
+    func isWatched(key: String) -> Bool {
+        record(forKey: key)?.isWatched ?? false
     }
 
     func remove(_ key: String) {

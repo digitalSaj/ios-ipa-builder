@@ -11,6 +11,8 @@ struct BrowseView: View {
     @AppStorage("showAllFiles") private var showAllFiles = false
     @AppStorage("showArtwork") private var showArtwork = true
     @AppStorage(BrowseLayout.storageKey) private var layout: BrowseLayout = .list
+    @AppStorage("hideWatched") private var hideWatched = false
+    @ObservedObject private var playback = PlaybackStore.shared
 
     @State private var items: [WebDAVItem] = []
     @State private var phase: Phase = .loading
@@ -28,11 +30,27 @@ struct BrowseView: View {
             // Folders always stay: hiding them would break navigation.
             working = working.filter { $0.isDirectory || $0.engine != .none }
         }
+        if hideWatched {
+            working = working.filter { $0.isDirectory || !isWatched($0) }
+        }
         let q = search.trimmingCharacters(in: .whitespaces)
         if !q.isEmpty {
             working = working.filter { $0.name.localizedCaseInsensitiveContains(q) }
         }
         return sortOrder.sort(working)
+    }
+
+    private func fileKey(_ item: WebDAVItem) -> String {
+        PlaybackStore.fileKey(serverID: server.id, href: item.href)
+    }
+
+    private func isWatched(_ item: WebDAVItem) -> Bool {
+        playback.isWatched(key: fileKey(item))
+    }
+
+    /// Everything playable in this folder, in display order — the auto-play queue.
+    private var queue: [WebDAVItem] {
+        filtered.filter { !$0.isDirectory && $0.engine != .none }
     }
 
     /// Stable identity for this folder across servers.
@@ -74,7 +92,8 @@ struct BrowseView: View {
         .fullScreenCover(item: $playing) { item in
             PlayerRouter(server: server,
                          password: store.password(for: server),
-                         item: item)
+                         item: item,
+                         queue: queue)
         }
     }
 
@@ -95,6 +114,9 @@ struct BrowseView: View {
             Section {
                 Toggle(isOn: $showAllFiles) {
                     Label("Show non-media files", systemImage: "doc")
+                }
+                Toggle(isOn: $hideWatched) {
+                    Label("Hide watched", systemImage: "checkmark.circle")
                 }
                 Toggle(isOn: $showArtwork) {
                     Label("Show poster art", systemImage: "photo")
@@ -162,7 +184,8 @@ struct BrowseView: View {
             Button {
                 open(item)
             } label: {
-                PosterCell(item: item, folderID: folderID, artwork: showArtwork)
+                PosterCell(item: item, folderID: folderID, artwork: showArtwork,
+                           watched: isWatched(item))
             }
             .buttonStyle(.plain)
             .contextMenu { matchMenu(for: item) }
@@ -184,7 +207,8 @@ struct BrowseView: View {
                 open(item)
             } label: {
                 ItemRow(item: item, highlightDate: sortOrder.isByDate,
-                        artwork: showArtwork, folderID: folderID)
+                        artwork: showArtwork, folderID: folderID,
+                        watched: isWatched(item))
             }
             .buttonStyle(.plain)
             .contextMenu { matchMenu(for: item) }
@@ -193,7 +217,15 @@ struct BrowseView: View {
 
     @ViewBuilder
     private func matchMenu(for item: WebDAVItem) -> some View {
-        if item.kind == .video {
+        if item.engine != .none {
+            let watched = isWatched(item)
+            Button {
+                playback.setWatched(!watched,
+                                    context: PlaybackContext(server: server, item: item))
+            } label: {
+                Label(watched ? "Mark as unwatched" : "Mark as watched",
+                      systemImage: watched ? "circle" : "checkmark.circle")
+            }
             Button {
                 fixingMatch = item
             } label: {
@@ -232,14 +264,19 @@ private struct ItemRow: View {
     var highlightDate = false
     var artwork = true
     var folderID = ""
+    var watched = false
+
+    @State private var episodeTitle: String?
 
     var body: some View {
         HStack(spacing: 12) {
-            MediaThumb(item: item, folderID: folderID, enabled: artwork, cornerRadius: 6)
+            MediaThumb(item: item, folderID: folderID, enabled: artwork,
+                       cornerRadius: 6, watched: watched,
+                       onInfo: { episodeTitle = $0.episodeTitle })
                 .frame(width: 38, height: 54)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(item.name)
+                Text(episodeTitle ?? item.name)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
@@ -256,12 +293,6 @@ private struct ItemRow: View {
                         Text(m)
                             .foregroundStyle(highlightDate ? Theme.accent : .secondary)
                             .fontWeight(highlightDate ? .semibold : .regular)
-                    }
-                    if item.engine == .vlc {
-                        Text("·")
-                        Text("VLC")
-                            .foregroundStyle(Theme.accentAlt)
-                            .fontWeight(.semibold)
                     }
                 }
                 .font(.caption2)
@@ -291,11 +322,16 @@ private struct PosterCell: View {
     let item: WebDAVItem
     let folderID: String
     var artwork = true
+    var watched = false
+
+    @State private var episodeTitle: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             ZStack(alignment: .bottomTrailing) {
-                MediaThumb(item: item, folderID: folderID, enabled: artwork, cornerRadius: 10)
+                MediaThumb(item: item, folderID: folderID, enabled: artwork,
+                           cornerRadius: 10, watched: watched,
+                           onInfo: { episodeTitle = $0.episodeTitle })
                     .frame(maxWidth: .infinity)
                     // Poster proportions; folders get the same shape so rows
                     // stay aligned regardless of what each entry is.
@@ -305,7 +341,7 @@ private struct PosterCell: View {
                     .padding(6)
             }
 
-            Text(item.name)
+            Text(episodeTitle ?? item.name)
                 .font(.caption2)
                 .foregroundStyle(.primary)
                 .lineLimit(2)

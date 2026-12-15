@@ -11,6 +11,8 @@ struct SettingsView: View {
     @AppStorage("showArtwork") private var showArtwork = true
     @AppStorage(BrowseLayout.storageKey) private var layout: BrowseLayout = .list
     @AppStorage(ResumeBehavior.storageKey) private var resumeBehavior: ResumeBehavior = .ask
+    @AppStorage("autoPlayNext") private var autoPlayNext = true
+    @AppStorage("hideWatched") private var hideWatched = false
     @AppStorage("tmdbAPIKey") private var tmdbKey = ""
 
     private var version: String {
@@ -29,10 +31,11 @@ struct SettingsView: View {
                         }
                     }
                     .pickerStyle(.inline)
+                    Toggle("Auto-play next", isOn: $autoPlayNext)
                 } header: {
-                    Text("Resume")
+                    Text("Playback")
                 } footer: {
-                    Text("Positions are saved per file, so each episode is tracked separately. Anything past 95% counts as watched and starts over.")
+                    Text("Positions are saved per file, so each episode is tracked separately. Anything past 95% counts as watched. Auto-play continues to the next item in the same folder, in the order shown.")
                 }
 
                 Section {
@@ -93,6 +96,7 @@ struct SettingsView: View {
                         }
                     }
                     Toggle("Show non-media files", isOn: $showAllFiles)
+                    Toggle("Hide watched", isOn: $hideWatched)
                 } header: {
                     Text("Browsing")
                 } footer: {

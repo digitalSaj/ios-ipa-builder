@@ -17,9 +17,13 @@ actor ArtworkCache {
     /// Metadata sidecar stored next to each image.
     struct Entry: Codable {
         var found: Bool
-        var title: String?
-        var year: Int?
-        var imageFile: String?
+        var title: String? = nil
+        var year: Int? = nil
+        /// Episode name, when this entry is for a single episode.
+        var episodeTitle: String? = nil
+        /// The resolved title, so episode lookups skip re-resolving the show.
+        var match: MediaMatch? = nil
+        var imageFile: String? = nil
         var fetchedAt: Date
 
         func isFresh(now: Date = Date()) -> Bool {
@@ -102,7 +106,9 @@ actor ArtworkCache {
         return image
     }
 
-    func store(key: String, title: String?, year: Int?, imageData: Data?) {
+    func store(key: String, title: String?, year: Int?,
+               episodeTitle: String? = nil, match: MediaMatch? = nil,
+               imageData: Data?) {
         let hash = digest(key)
         var imageFile: String?
 
@@ -114,7 +120,21 @@ actor ArtworkCache {
         }
 
         let entry = Entry(found: imageFile != nil, title: title, year: year,
+                          episodeTitle: episodeTitle, match: match,
                           imageFile: imageFile, fetchedAt: Date())
+        if let data = try? JSONEncoder().encode(entry) {
+            try? data.write(to: directory.appendingPathComponent(hash + ".json"), options: .atomic)
+        }
+    }
+
+    /// Stores a resolved title without artwork, so sibling episodes can reuse it.
+    func rememberMatch(_ match: MediaMatch, for key: String) {
+        let hash = digest(key)
+        var entry = entry(for: key) ?? Entry(found: false, fetchedAt: Date())
+        entry.match = match
+        entry.title = match.title
+        entry.year = match.year
+        entry.fetchedAt = Date()
         if let data = try? JSONEncoder().encode(entry) {
             try? data.write(to: directory.appendingPathComponent(hash + ".json"), options: .atomic)
         }

@@ -13,7 +13,7 @@ import UIKit
 actor ArtworkService {
     static let shared = ArtworkService()
 
-    private var inFlight: [String: Task<UIImage?, Never>] = [:]
+    private var inFlight: [String: Task<MediaInfo, Never>] = [:]
     private let session: URLSession
 
     init() {
@@ -30,29 +30,147 @@ actor ArtworkService {
     }
 
     func poster(for name: MediaName) async -> UIImage? {
-        let key = name.queryKey
-        guard !key.isEmpty else { return nil }
+        await info(for: name).image
+    }
 
-        // A manual correction wins over anything we would search for.
-        if let override = MatchOverrides.match(for: key) {
-            return await poster(forOverride: override, key: key)
+    /// Artwork plus whatever the source knows about this specific episode.
+    ///
+    /// Resolution is two-stage: find the show once, then ask for the episode.
+    /// The show match is cached, so a folder of 24 episodes resolves the series
+    /// a single time and then makes one cheap episode call each.
+    func info(for name: MediaName) async -> MediaInfo {
+        let showKey = name.queryKey
+        guard !showKey.isEmpty else { return MediaInfo() }
+        let cacheKey = name.episodeKey ?? showKey
+
+        if let entry = await ArtworkCache.shared.entry(for: cacheKey) {
+            if entry.found {
+                let image = await ArtworkCache.shared.image(for: cacheKey)
+                return MediaInfo(image: image,
+                                 episodeTitle: entry.episodeTitle,
+                                 showTitle: entry.title)
+            }
+            // Fresh negative result: don't ask again yet.
+            if name.episodeKey == nil { return MediaInfo() }
         }
 
-        if let cached = await ArtworkCache.shared.image(for: key) { return cached }
-        // A fresh negative entry means "we already looked, there is nothing".
-        if let entry = await ArtworkCache.shared.entry(for: key), !entry.found { return nil }
-
-        // Collapse duplicate requests: a folder of episodes resolves to one key.
-        if let running = inFlight[key] { return await running.value }
-
-        let task = Task<UIImage?, Never> { [weak self] in
-            guard let self else { return nil }
-            return await self.fetch(name: name, key: key)
+        if let running = inFlight[cacheKey] { return await running.value }
+        let task = Task<MediaInfo, Never> { [weak self] in
+            guard let self else { return MediaInfo() }
+            return await self.resolve(name: name, showKey: showKey, cacheKey: cacheKey)
         }
-        inFlight[key] = task
+        inFlight[cacheKey] = task
         let result = await task.value
-        inFlight[key] = nil
+        inFlight[cacheKey] = nil
         return result
+    }
+
+    private func resolve(name: MediaName, showKey: String, cacheKey: String) async -> MediaInfo {
+        // 1. Which title is this?
+        let match: MediaMatch?
+        if let override = MatchOverrides.match(for: showKey) {
+            match = override
+        } else if let cached = await ArtworkCache.shared.entry(for: showKey)?.match {
+            match = cached
+        } else {
+            match = await resolveShow(name)
+        }
+
+        guard let match else {
+            await ArtworkCache.shared.storeMiss(key: cacheKey)
+            return MediaInfo()
+        }
+
+        // 2. Episode-specific still and title, when this is an episode and the
+        //    source can answer. TVmaze is the only one wired up for this.
+        var imageLink = match.posterURL
+        var episodeTitle: String?
+        if name.isEpisodic, match.source == .tvmaze {
+            if let episode = await tvmazeEpisode(showID: match.sourceID, name: name) {
+                episodeTitle = episode.title
+                // Not every episode has a still; fall back to the show poster.
+                imageLink = episode.imageURL ?? imageLink
+            }
+        }
+
+        guard let link = imageLink, let url = URL(string: link),
+              let data = try? await download(url) else {
+            await ArtworkCache.shared.store(key: cacheKey, title: match.title,
+                                            year: match.year, episodeTitle: episodeTitle,
+                                            match: match, imageData: nil)
+            return MediaInfo(image: nil, episodeTitle: episodeTitle, showTitle: match.title)
+        }
+
+        await ArtworkCache.shared.store(key: cacheKey, title: match.title,
+                                        year: match.year, episodeTitle: episodeTitle,
+                                        match: match, imageData: data)
+        // Remember the show separately so sibling episodes skip the search.
+        if cacheKey != showKey {
+            await ArtworkCache.shared.rememberMatch(match, for: showKey)
+        }
+        return MediaInfo(image: UIImage(data: data),
+                         episodeTitle: episodeTitle,
+                         showTitle: match.title)
+    }
+
+    /// First plausible title for a parsed filename.
+    private func resolveShow(_ name: MediaName) async -> MediaMatch? {
+        if name.isEpisodic {
+            if let m = await tvmazeShow(title: name.title) { return m }
+            if !tmdbKey.isEmpty { return await tmdbSearch(name.title, kind: "tv").first }
+            return nil
+        }
+        if !tmdbKey.isEmpty, let m = await tmdbSearch(name.title, kind: "movie").first { return m }
+        return await tvmazeShow(title: name.title)
+    }
+
+    private func tvmazeShow(title: String) async -> MediaMatch? {
+        guard let q = title.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let url = URL(string: "https://api.tvmaze.com/singlesearch/shows?q=\(q)"),
+              let data = try? await download(url),
+              let show = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let id = show["id"] as? Int,
+              let name = show["name"] as? String
+        else { return nil }
+
+        let image = show["image"] as? [String: Any]
+        let premiered = show["premiered"] as? String
+        return MediaMatch(source: .tvmaze,
+                          sourceID: String(id),
+                          imdbID: (show["externals"] as? [String: Any])?["imdb"] as? String,
+                          title: name,
+                          year: premiered.flatMap { Int($0.prefix(4)) },
+                          posterURL: (image?["medium"] as? String) ?? (image?["original"] as? String))
+    }
+
+    private struct EpisodeResult {
+        var title: String?
+        var imageURL: String?
+    }
+
+    private func tvmazeEpisode(showID: String, name: MediaName) async -> EpisodeResult? {
+        var link: String?
+        if let season = name.season, let episode = name.episode {
+            link = "https://api.tvmaze.com/shows/\(showID)/episodebynumber?season=\(season)&number=\(episode)"
+        } else if let date = name.airDate {
+            link = "https://api.tvmaze.com/shows/\(showID)/episodesbydate?date=\(date)"
+        }
+        guard let link, let url = URL(string: link),
+              let data = try? await download(url) else { return nil }
+
+        let object = try? JSONSerialization.jsonObject(with: data)
+        // episodebynumber returns an object, episodesbydate an array.
+        let episode: [String: Any]?
+        if let dict = object as? [String: Any] {
+            episode = dict
+        } else {
+            episode = (object as? [[String: Any]])?.first
+        }
+        guard let episode, let title = episode["name"] as? String else { return nil }
+
+        let image = episode["image"] as? [String: Any]
+        return EpisodeResult(title: title,
+                             imageURL: (image?["medium"] as? String) ?? (image?["original"] as? String))
     }
 
     /// Fetches (and caches) the poster for a user-chosen match.
@@ -132,35 +250,6 @@ actor ArtworkService {
         return UIImage(data: data)
     }
 
-    private func fetch(name: MediaName, key: String) async -> UIImage? {
-        var imageURL: URL?
-        var resolvedTitle: String?
-
-        if name.isEpisodic {
-            (imageURL, resolvedTitle) = await tvmaze(title: name.title)
-            if imageURL == nil, !tmdbKey.isEmpty {
-                (imageURL, resolvedTitle) = await tmdb(name: name, kind: "tv")
-            }
-        } else {
-            if !tmdbKey.isEmpty {
-                (imageURL, resolvedTitle) = await tmdb(name: name, kind: "movie")
-            }
-            if imageURL == nil {
-                // Some "films" are really episodes of something TVmaze knows.
-                (imageURL, resolvedTitle) = await tvmaze(title: name.title)
-            }
-        }
-
-        guard let imageURL, let data = try? await download(imageURL) else {
-            await ArtworkCache.shared.storeMiss(key: key)
-            return nil
-        }
-
-        await ArtworkCache.shared.store(key: key, title: resolvedTitle,
-                                        year: name.year, imageData: data)
-        return UIImage(data: data)
-    }
-
     private func download(_ url: URL) async throws -> Data? {
         let (data, response) = try await session.data(from: url)
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { return nil }
@@ -203,4 +292,11 @@ actor ArtworkService {
         guard let path = first["poster_path"] as? String else { return (nil, title) }
         return (URL(string: "https://image.tmdb.org/t/p/w342\(path)"), title)
     }
+}
+
+/// What we know about a file after an artwork lookup.
+struct MediaInfo {
+    var image: UIImage?
+    var episodeTitle: String?
+    var showTitle: String?
 }

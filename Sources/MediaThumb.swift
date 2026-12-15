@@ -21,6 +21,9 @@ struct MediaThumb: View {
     let folderID: String
     let enabled: Bool
     var cornerRadius: CGFloat = 8
+    var watched: Bool = false
+    /// Reports what the lookup learned, so rows can show the episode title.
+    var onInfo: ((MediaInfo) -> Void)? = nil
 
     @State private var poster: UIImage?
     @AppStorage(MatchOverrides.versionKey) private var artworkVersion = 0
@@ -37,6 +40,15 @@ struct MediaThumb: View {
                     .aspectRatio(contentMode: .fill)
             } else {
                 placeholder
+            }
+
+            if watched {
+                // Dim and tick, so a watched item reads at a glance.
+                Color.black.opacity(0.45)
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 18, weight: .bold))
+                    .symbolRenderingMode(.palette)
+                    .foregroundStyle(.white, Theme.accent)
             }
         }
         .clipShape(shape)
@@ -68,8 +80,10 @@ struct MediaThumb: View {
 
         guard item.kind == .video else { return }
         let name = MediaNameParser.parse(item.name)
-        let image = await ArtworkService.shared.poster(for: name)
-        guard !Task.isCancelled, let image else { return }
+        let info = await ArtworkService.shared.info(for: name)
+        guard !Task.isCancelled else { return }
+        onInfo?(info)
+        guard let image = info.image else { return }
 
         // Let the folder this file lives in borrow the poster next time.
         await ArtworkCache.shared.rememberFolderPoster(folder: folderID,
