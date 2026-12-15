@@ -83,17 +83,17 @@ actor ArtworkService {
             return MediaInfo()
         }
 
-        // 2. Episode-specific still and title, when this is an episode and the
-        //    source can answer. TVmaze is the only one wired up for this.
-        var imageLink = match.posterURL
+        // 2. Episode title, when this is an episode and the source can answer.
+        //
+        //    The episode *still* is deliberately not used. Stills are landscape
+        //    while posters are portrait, so mixing them makes a grid ragged and
+        //    forces a hard centre-crop in list rows. The series poster is used
+        //    throughout and the episode name carries the per-episode detail.
         var episodeTitle: String?
         if name.isEpisodic, match.source == .tvmaze {
-            if let episode = await tvmazeEpisode(showID: match.sourceID, name: name) {
-                episodeTitle = episode.title
-                // Not every episode has a still; fall back to the show poster.
-                imageLink = episode.imageURL ?? imageLink
-            }
+            episodeTitle = await tvmazeEpisode(showID: match.sourceID, name: name)?.title
         }
+        let imageLink = match.posterURL
 
         guard let link = imageLink, let url = URL(string: link),
               let data = try? await download(url) else {

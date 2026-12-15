@@ -46,8 +46,16 @@ actor ArtworkCache {
 
     init() {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        directory = caches.appendingPathComponent("Artwork", isDirectory: true)
+        // Versioned so a change in what we cache invalidates itself. v1 held
+        // landscape episode stills, which are no longer wanted.
+        directory = caches.appendingPathComponent("Artwork-v2", isDirectory: true)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        // Reclaim the superseded cache rather than leaving it to the LRU.
+        let old = caches.appendingPathComponent("Artwork", isDirectory: true)
+        if FileManager.default.fileExists(atPath: old.path) {
+            try? FileManager.default.removeItem(at: old)
+        }
         memory.countLimit = 200
         if let data = try? Data(contentsOf: folderIndexURL),
            let decoded = try? JSONDecoder().decode([String: String].self, from: data) {

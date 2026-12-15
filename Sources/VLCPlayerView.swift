@@ -26,10 +26,26 @@ struct VLCPlayerView: View {
     @State private var seekFlash: SeekFlash?
     @State private var flashTask: Task<Void, Never>?
 
+    // Multi-tap seeking: taps on one side accumulate while the window is open.
+    @State private var skipSide = 0
+    @State private var skipTotal = 0
+    @State private var skipWindow: Task<Void, Never>?
+
+    // Vertical drags.
+    @State private var adjust: VerticalAdjust?
+    @State private var adjustTask: Task<Void, Never>?
+    @State private var dragAnchor: Double?
+    @State private var brightness = BrightnessController()
+
     private struct SeekFlash: Equatable {
         let seconds: Int
         var forward: Bool { seconds > 0 }
     }
+
+    /// A full swipe over this many points covers the whole range.
+    private let dragTravel: CGFloat = 220
+    /// How long further taps keep adding to the same skip.
+    private let skipWindowSeconds: UInt64 = 900_000_000
 
     private let seekStep = 10
     /// Long enough to read and act on; a tap hides them instantly anyway.
@@ -50,6 +66,11 @@ struct VLCPlayerView: View {
 
             if let flash = seekFlash {
                 seekFlashView(flash)
+            }
+
+            if let adjust {
+                AdjustIndicator(adjust: adjust)
+                    .transition(.opacity)
             }
 
             if let error = engine.errorMessage {
@@ -73,6 +94,9 @@ struct VLCPlayerView: View {
         .onDisappear {
             hideTask?.cancel()
             flashTask?.cancel()
+            skipWindow?.cancel()
+            adjustTask?.cancel()
+            brightness.restore()
             saveProgress(engine.currentSeconds, engine.totalSeconds)
             engine.stop()
         }
@@ -96,8 +120,8 @@ struct VLCPlayerView: View {
     /// the chrome, pinch anywhere to switch between Fill and Fit.
     private var gestureLayer: some View {
         HStack(spacing: 0) {
-            tapRegion(delta: -seekStep)
-            tapRegion(delta: seekStep)
+            tapRegion(side: -1)
+            tapRegion(side: 1)
         }
         .ignoresSafeArea()
         .simultaneousGesture(
@@ -113,27 +137,93 @@ struct VLCPlayerView: View {
         )
     }
 
-    private func tapRegion(delta: Int) -> some View {
+    /// Left half controls brightness, right half volume; both halves take taps.
+    private func tapRegion(side: Int) -> some View {
         Color.clear
             .contentShape(Rectangle())
             // The double-tap handler must be declared first for SwiftUI to give
             // it precedence over the single tap.
-            .onTapGesture(count: 2) { skip(delta) }
-            .onTapGesture { showControls ? hideControls() : revealControls() }
+            .onTapGesture(count: 2) { addSkip(side: side) }
+            .onTapGesture { singleTap(side: side) }
+            .gesture(
+                // minimumDistance keeps taps working: a tap never travels 14pt.
+                DragGesture(minimumDistance: 14)
+                    .onChanged { value in verticalDrag(side: side, translation: value.translation.height) }
+                    .onEnded { _ in endVerticalDrag() }
+            )
     }
 
-    private func skip(_ delta: Int) {
-        engine.seek(bySeconds: delta)
-        flash(delta)
+    // MARK: - Seeking
+
+    /// A plain tap is only a seek while a multi-tap run is still open on this
+    /// side; otherwise it toggles the controls, as before.
+    private func singleTap(side: Int) {
+        if skipSide == side, skipTotal > 0 {
+            addSkip(side: side)
+        } else {
+            showControls ? hideControls() : revealControls()
+        }
     }
 
-    private func flash(_ delta: Int) {
+    /// Each tap adds another step and seeks again, so holding a rhythm of taps
+    /// scrubs 10, 20, 30 seconds and the indicator shows the running total.
+    private func addSkip(side: Int) {
+        if skipSide != side { skipTotal = 0 }
+        skipSide = side
+        skipTotal += seekStep
+
+        engine.seek(bySeconds: side * seekStep)
+        flash(side * skipTotal)
+
+        skipWindow?.cancel()
+        skipWindow = Task {
+            try? await Task.sleep(nanoseconds: skipWindowSeconds)
+            guard !Task.isCancelled else { return }
+            skipSide = 0
+            skipTotal = 0
+        }
+    }
+
+    private func flash(_ seconds: Int) {
         flashTask?.cancel()
-        withAnimation(.easeOut(duration: 0.12)) { seekFlash = SeekFlash(seconds: delta) }
+        withAnimation(.easeOut(duration: 0.12)) { seekFlash = SeekFlash(seconds: seconds) }
         flashTask = Task {
-            try? await Task.sleep(nanoseconds: 650_000_000)
+            try? await Task.sleep(nanoseconds: 850_000_000)
             guard !Task.isCancelled else { return }
             withAnimation(.easeIn(duration: 0.2)) { seekFlash = nil }
+        }
+    }
+
+    // MARK: - Volume and brightness
+
+    private func verticalDrag(side: Int, translation: CGFloat) {
+        // Up should increase, and screen coordinates run the other way.
+        let delta = Double(-translation / dragTravel)
+
+        if dragAnchor == nil {
+            dragAnchor = side < 0 ? brightness.level : engine.volume
+            hideTask?.cancel()
+        }
+        let target = min(1, max(0, (dragAnchor ?? 0) + delta))
+
+        if side < 0 {
+            brightness.level = target
+            adjust = .brightness(target)
+        } else {
+            engine.volume = target
+            adjust = .volume(target)
+        }
+        adjustTask?.cancel()
+    }
+
+    private func endVerticalDrag() {
+        dragAnchor = nil
+        scheduleAutoHide()
+        adjustTask?.cancel()
+        adjustTask = Task {
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeIn(duration: 0.2)) { adjust = nil }
         }
     }
 
@@ -650,6 +740,19 @@ final class VLCEngine: ObservableObject {
         ticker?.invalidate()
         ticker = nil
         if player.isPlaying { player.stop() }
+    }
+
+    /// App-level volume, 0...1.
+    ///
+    /// libvlc's own mixer is used rather than the system volume: changing the
+    /// device volume from inside a gesture needs a private slider hack, and
+    /// would also move the volume for everything else on the phone.
+    var volume: Double {
+        get { Double(player.audio?.volume ?? 100) / 100.0 }
+        set {
+            let clamped = max(0, min(1, newValue))
+            player.audio?.volume = Int32(clamped * 100)
+        }
     }
 
     func togglePlay() {
