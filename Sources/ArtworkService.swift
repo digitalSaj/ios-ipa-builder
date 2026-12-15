@@ -39,9 +39,11 @@ actor ArtworkService {
     /// The show match is cached, so a folder of 24 episodes resolves the series
     /// a single time and then makes one cheap episode call each.
     func info(for name: MediaName) async -> MediaInfo {
-        let showKey = name.queryKey
-        guard !showKey.isEmpty else { return MediaInfo() }
-        let cacheKey = name.episodeKey ?? showKey
+        guard !name.queryKey.isEmpty else { return MediaInfo() }
+        // Keys fold in any manual override, so a correction never reads the
+        // entry cached for the previous match.
+        let showKey = ArtworkKey.show(name.queryKey)
+        let cacheKey = ArtworkKey.episode(name)
 
         if let entry = await ArtworkCache.shared.entry(for: cacheKey) {
             if entry.found {
@@ -51,7 +53,7 @@ actor ArtworkService {
                                  showTitle: entry.title)
             }
             // Fresh negative result: don't ask again yet.
-            if name.episodeKey == nil { return MediaInfo() }
+            if cacheKey == showKey { return MediaInfo() }
         }
 
         if let running = inFlight[cacheKey] { return await running.value }
@@ -68,7 +70,7 @@ actor ArtworkService {
     private func resolve(name: MediaName, showKey: String, cacheKey: String) async -> MediaInfo {
         // 1. Which title is this?
         let match: MediaMatch?
-        if let override = MatchOverrides.match(for: showKey) {
+        if let override = MatchOverrides.match(for: name.queryKey) {
             match = override
         } else if let cached = await ArtworkCache.shared.entry(for: showKey)?.match {
             match = cached
@@ -104,9 +106,21 @@ actor ArtworkService {
         await ArtworkCache.shared.store(key: cacheKey, title: match.title,
                                         year: match.year, episodeTitle: episodeTitle,
                                         match: match, imageData: data)
-        // Remember the show separately so sibling episodes skip the search.
+
+        // Cache the series poster under the show key as well. Sibling episodes
+        // then skip the search, and — more visibly — the folder containing them
+        // has a poster to wear, since an episode still is cached under the
+        // episode key and would otherwise be invisible to the folder.
         if cacheKey != showKey {
-            await ArtworkCache.shared.rememberMatch(match, for: showKey)
+            if await ArtworkCache.shared.image(for: showKey) == nil,
+               let link = match.posterURL, let url = URL(string: link),
+               let poster = try? await download(url) {
+                await ArtworkCache.shared.store(key: showKey, title: match.title,
+                                                year: match.year, match: match,
+                                                imageData: poster)
+            } else {
+                await ArtworkCache.shared.rememberMatch(match, for: showKey)
+            }
         }
         return MediaInfo(image: UIImage(data: data),
                          episodeTitle: episodeTitle,
@@ -171,17 +185,6 @@ actor ArtworkService {
         let image = episode["image"] as? [String: Any]
         return EpisodeResult(title: title,
                              imageURL: (image?["medium"] as? String) ?? (image?["original"] as? String))
-    }
-
-    /// Fetches (and caches) the poster for a user-chosen match.
-    private func poster(forOverride match: MediaMatch, key: String) async -> UIImage? {
-        let cacheKey = key + "#" + match.id
-        if let cached = await ArtworkCache.shared.image(for: cacheKey) { return cached }
-        guard let link = match.posterURL, let url = URL(string: link),
-              let data = try? await download(url) else { return nil }
-        await ArtworkCache.shared.store(key: cacheKey, title: match.title,
-                                        year: match.year, imageData: data)
-        return UIImage(data: data)
     }
 
     /// Candidate titles for the manual picker.

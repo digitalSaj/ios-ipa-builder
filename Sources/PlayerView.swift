@@ -53,10 +53,12 @@ struct PlayerRouter: View {
     var body: some View {
         Group {
             if let saved, !decided, resumeBehavior == .ask {
-                ResumePrompt(record: saved) { resume in
-                    startAt = resume ? saved.fraction : 0
-                    decided = true
-                }
+                ResumePrompt(record: saved,
+                             choose: { resume in
+                                 startAt = resume ? saved.fraction : 0
+                                 decided = true
+                             },
+                             cancel: { dismiss() })
             } else {
                 player
             }
@@ -104,6 +106,8 @@ struct PlayerRouter: View {
 private struct ResumePrompt: View {
     let record: PlaybackRecord
     let choose: (Bool) -> Void
+    /// Leaving without deciding — the player should not have been opened.
+    let cancel: () -> Void
 
     var body: some View {
         ZStack {
@@ -143,6 +147,29 @@ private struct ResumePrompt: View {
             }
             .padding(28)
         }
+        .overlay(alignment: .topLeading) {
+            Button(action: cancel) {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44)
+                    .background(.white.opacity(0.14), in: Circle())
+            }
+            .accessibilityLabel("Back")
+            .padding(.leading, 16)
+            .padding(.top, 14)
+        }
+        // A full-screen cover has no interactive dismiss of its own, so the
+        // familiar swipe-from-left-to-go-back is wired up by hand.
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 24)
+                .onEnded { value in
+                    let horizontal = value.translation.width
+                    let vertical = abs(value.translation.height)
+                    if horizontal > 70, vertical < horizontal { cancel() }
+                }
+        )
     }
 
     private static func time(_ seconds: Double) -> String {

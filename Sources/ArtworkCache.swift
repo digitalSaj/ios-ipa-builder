@@ -71,11 +71,14 @@ actor ArtworkCache {
     /// network call. A library can hold hundreds of folders, and looking each
     /// one up on sight would hammer the artwork APIs into rate limiting.
     func folderPoster(folder: String, folderName: String) -> UIImage? {
-        // The folder may be named after the show or film itself.
+        // Raw keys are stored; the override-aware key is derived on read, so a
+        // correction made inside the folder shows on the folder immediately.
         let nameKey = MediaNameParser.parse(folderName).queryKey
-        if !nameKey.isEmpty, let image = image(for: nameKey) { return image }
+        if !nameKey.isEmpty, let image = image(for: ArtworkKey.show(nameKey)) { return image }
         // Otherwise fall back to whatever we saw inside it last time.
-        if let key = folderIndex[folder], let image = image(for: key) { return image }
+        if let key = folderIndex[folder], let image = image(for: ArtworkKey.show(key)) {
+            return image
+        }
         return nil
     }
 

@@ -77,3 +77,26 @@ enum MatchOverrides {
         UserDefaults.standard.set(v &+ 1, forKey: versionKey)
     }
 }
+
+/// Builds artwork cache keys.
+///
+/// A manual correction is folded into the key itself. Without that, choosing a
+/// new title would still be served the old entry until its TTL expired — the
+/// override would appear to do nothing.
+enum ArtworkKey {
+    /// Show-level key for a parsed title.
+    static func show(_ queryKey: String) -> String {
+        guard let match = MatchOverrides.match(for: queryKey) else { return queryKey }
+        return "\(queryKey)#\(match.id)"
+    }
+
+    /// Episode-level key, built on top of the show key.
+    static func episode(_ name: MediaName) -> String {
+        let base = show(name.queryKey)
+        if let season = name.season, let episode = name.episode {
+            return "\(base)|s\(season)e\(episode)"
+        }
+        if let date = name.airDate { return "\(base)|d\(date)" }
+        return base
+    }
+}

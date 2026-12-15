@@ -71,6 +71,7 @@ struct MediaThumb: View {
 
         if item.isDirectory {
             // Cache-only: never a network call for folders.
+            poster = nil
             let image = await ArtworkCache.shared.folderPoster(folder: folderKey,
                                                                folderName: item.name)
             guard !Task.isCancelled else { return }
