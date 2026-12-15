@@ -41,7 +41,6 @@ struct AdjustIndicator: View {
             Image(systemName: adjust.symbol)
                 .font(.system(size: 26, weight: .semibold))
                 .foregroundStyle(.white)
-                .contentTransition(.symbolEffect(.replace))
 
             ZStack(alignment: .leading) {
                 Capsule().fill(.white.opacity(0.25))
