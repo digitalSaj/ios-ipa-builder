@@ -175,16 +175,38 @@ struct BrowseView: View {
             NavigationLink(value: BrowseRoute(serverID: server.id,
                                               path: item.href,
                                               title: item.name)) {
-                ItemRow(item: item)
+                ItemRow(item: item, highlightDate: sortOrder.isByDate,
+                        artwork: showArtwork, folderID: folderID)
             }
             .buttonStyle(.plain)
         } else {
             Button {
                 open(item)
             } label: {
-                ItemRow(item: item)
+                ItemRow(item: item, highlightDate: sortOrder.isByDate,
+                        artwork: showArtwork, folderID: folderID)
             }
             .buttonStyle(.plain)
+            .contextMenu { matchMenu(for: item) }
+        }
+    }
+
+    @ViewBuilder
+    private func matchMenu(for item: WebDAVItem) -> some View {
+        if item.kind == .video {
+            Button {
+                fixingMatch = item
+            } label: {
+                Label("Choose media…", systemImage: "magnifyingglass")
+            }
+            let key = PlaybackStore.fileKey(serverID: server.id, href: item.href)
+            if let record = PlaybackStore.shared.record(forKey: key), record.seconds > 0 {
+                Button(role: .destructive) {
+                    PlaybackStore.shared.remove(key)
+                } label: {
+                    Label("Forget playback position", systemImage: "gobackward")
+                }
+            }
         }
     }
 

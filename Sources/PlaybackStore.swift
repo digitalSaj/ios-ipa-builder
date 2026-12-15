@@ -77,7 +77,7 @@ final class PlaybackStore: ObservableObject {
         load()
     }
 
-    static func fileKey(serverID: UUID, href: String) -> String {
+    nonisolated static func fileKey(serverID: UUID, href: String) -> String {
         let data = Data("\(serverID.uuidString)|\(href)".utf8)
         return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
