@@ -35,7 +35,6 @@ struct VLCPlayerView: View {
     @State private var adjust: VerticalAdjust?
     @State private var adjustTask: Task<Void, Never>?
     @State private var dragAnchor: Double?
-    @State private var brightness = BrightnessController()
 
     private struct SeekFlash: Equatable {
         let seconds: Int
@@ -57,6 +56,13 @@ struct VLCPlayerView: View {
 
             VLCVideoSurface(engine: engine)
                 .ignoresSafeArea()
+
+            // Invisible, but must be present: it provides the volume slider and
+            // suppresses the system volume HUD.
+            SystemVolumeHost()
+                .frame(width: 1, height: 1)
+                .opacity(0.001)
+                .allowsHitTesting(false)
 
             gestureLayer
 
@@ -96,7 +102,6 @@ struct VLCPlayerView: View {
             flashTask?.cancel()
             skipWindow?.cancel()
             adjustTask?.cancel()
-            brightness.restore()
             saveProgress(engine.currentSeconds, engine.totalSeconds)
             engine.stop()
         }
@@ -201,16 +206,18 @@ struct VLCPlayerView: View {
         let delta = Double(-translation / dragTravel)
 
         if dragAnchor == nil {
-            dragAnchor = side < 0 ? brightness.level : engine.volume
+            dragAnchor = side < 0 ? ScreenBrightness.level : SystemVolume.shared.level
             hideTask?.cancel()
         }
         let target = min(1, max(0, (dragAnchor ?? 0) + delta))
 
         if side < 0 {
-            brightness.level = target
+            ScreenBrightness.level = target
             adjust = .brightness(target)
         } else {
-            engine.volume = target
+            SystemVolume.shared.level = target
+            // Shown from the target rather than read back: outputVolume lags a
+            // frame or two behind the slider and would make the bar stutter.
             adjust = .volume(target)
         }
         adjustTask?.cancel()
@@ -740,19 +747,6 @@ final class VLCEngine: ObservableObject {
         ticker?.invalidate()
         ticker = nil
         if player.isPlaying { player.stop() }
-    }
-
-    /// App-level volume, 0...1.
-    ///
-    /// libvlc's own mixer is used rather than the system volume: changing the
-    /// device volume from inside a gesture needs a private slider hack, and
-    /// would also move the volume for everything else on the phone.
-    var volume: Double {
-        get { Double(player.audio?.volume ?? 100) / 100.0 }
-        set {
-            let clamped = max(0, min(1, newValue))
-            player.audio?.volume = Int32(clamped * 100)
-        }
     }
 
     func togglePlay() {

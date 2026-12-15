@@ -1,4 +1,6 @@
 import SwiftUI
+import MediaPlayer
+import AVFoundation
 
 /// What a vertical drag on the video is adjusting.
 enum VerticalAdjust: Equatable {
@@ -63,25 +65,50 @@ struct AdjustIndicator: View {
     }
 }
 
-/// Screen brightness, restored when playback ends.
+/// Device screen brightness.
 ///
-/// Changing brightness is a system-wide side effect, so the value in use when
-/// the player opened is put back on exit rather than left applied to the rest
-/// of the phone.
+/// `UIScreen.brightness` is the real system setting, and the change persists
+/// after leaving the player — the same as every other iOS video app. An
+/// earlier version restored the previous value on exit, which was wrong:
+/// lowering brightness for a dark room should stay lowered.
 @MainActor
-final class BrightnessController {
-    private var original: CGFloat?
+enum ScreenBrightness {
+    static var level: Double {
+        get { Double(UIScreen.main.brightness) }
+        set { UIScreen.main.brightness = CGFloat(max(0, min(1, newValue))) }
+    }
+}
+
+/// Device output volume, driven through `MPVolumeView`'s slider.
+///
+/// `AVAudioSession.outputVolume` is read-only, so this is the standard — and
+/// only — way to set system volume from an app. Keeping the (invisible) volume
+/// view in the hierarchy has a second benefit: iOS suppresses its own volume
+/// HUD while one is on screen, so it does not fight our indicator.
+@MainActor
+final class SystemVolume {
+    static let shared = SystemVolume()
+
+    /// Parked off-screen: it must be in the hierarchy to work, not visible.
+    let view = MPVolumeView(frame: CGRect(x: -4000, y: -4000, width: 1, height: 1))
+
+    private var slider: UISlider? {
+        view.subviews.compactMap { $0 as? UISlider }.first
+    }
 
     var level: Double {
-        get { Double(UIScreen.main.brightness) }
+        get { Double(AVAudioSession.sharedInstance().outputVolume) }
         set {
-            if original == nil { original = UIScreen.main.brightness }
-            UIScreen.main.brightness = CGFloat(max(0, min(1, newValue)))
+            let clamped = Float(max(0, min(1, newValue)))
+            // The slider only exists once the view has been laid out.
+            guard let slider else { return }
+            slider.value = clamped
         }
     }
+}
 
-    func restore() {
-        if let original { UIScreen.main.brightness = original }
-        original = nil
-    }
+/// Hosts the volume view so the slider above is live.
+struct SystemVolumeHost: UIViewRepresentable {
+    func makeUIView(context: Context) -> MPVolumeView { SystemVolume.shared.view }
+    func updateUIView(_ uiView: MPVolumeView, context: Context) {}
 }
