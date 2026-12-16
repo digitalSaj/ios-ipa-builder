@@ -188,6 +188,29 @@ struct VLCPlayerView: View {
 
     // MARK: - Volume and brightness
 
+    /// Skip feedback on the side you tapped, showing the running total.
+    private func seekFlashView(_ flash: SeekFlash) -> some View {
+        HStack {
+            if flash.forward { Spacer() }
+            VStack(spacing: 6) {
+                Image(systemName: flash.forward ? "goforward.10" : "gobackward.10")
+                    .font(.system(size: 30, weight: .semibold))
+                Text("\(abs(flash.seconds))s")
+                    .font(.caption.weight(.semibold))
+            }
+            .foregroundStyle(.white)
+            .padding(.vertical, 18)
+            .padding(.horizontal, 22)
+            .glassPanel(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            if !flash.forward { Spacer() }
+        }
+        .padding(.horizontal, 44)
+        .allowsHitTesting(false)
+        .transition(.opacity.combined(with: .scale(scale: 0.9)))
+    }
+
+    // MARK: - Volume and brightness
+
     private func verticalDrag(side: Int, travel: CGFloat) {
         // Up should increase, and screen coordinates run the other way.
         let delta = Double(-travel / dragTravel)
