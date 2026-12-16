@@ -35,6 +35,7 @@ struct VLCPlayerView: View {
     @State private var adjust: VerticalAdjust?
     @State private var adjustTask: Task<Void, Never>?
     @State private var dragAnchor: Double?
+    @State private var adjustSide = 0
 
     private struct SeekFlash: Equatable {
         let seconds: Int
@@ -124,38 +125,24 @@ struct VLCPlayerView: View {
     /// Two halves: double-tap either side to skip, single-tap anywhere to toggle
     /// the chrome, pinch anywhere to switch between Fill and Fit.
     private var gestureLayer: some View {
-        HStack(spacing: 0) {
-            tapRegion(side: -1)
-            tapRegion(side: 1)
-        }
-        .ignoresSafeArea()
-        .simultaneousGesture(
-            MagnificationGesture()
-                .onEnded { value in
-                    // Generous thresholds: a deliberate pinch, not a stray touch.
-                    if value > 1.15 {
-                        scaleMode = .fill
-                    } else if value < 0.85 {
-                        scaleMode = .fit
-                    }
+        PlayerGestures(
+            onTap: { singleTap(side: $0) },
+            onDoubleTap: { addSkip(side: $0) },
+            onDragChanged: { side, travel in verticalDrag(side: side, travel: travel) },
+            onDragEnded: { endVerticalDrag(rollback: false) },
+            onDragCancelled: { endVerticalDrag(rollback: true) },
+            onPinch: { scale in
+                // Generous thresholds: a deliberate pinch, not a stray touch.
+                if scale > 1.15 {
+                    scaleMode = .fill
+                } else if scale < 0.85 {
+                    scaleMode = .fit
                 }
+            }
         )
-    }
-
-    /// Left half controls brightness, right half volume; both halves take taps.
-    private func tapRegion(side: Int) -> some View {
-        Color.clear
-            .contentShape(Rectangle())
-            // The double-tap handler must be declared first for SwiftUI to give
-            // it precedence over the single tap.
-            .onTapGesture(count: 2) { addSkip(side: side) }
-            .onTapGesture { singleTap(side: side) }
-            .gesture(
-                // minimumDistance keeps taps working: a tap never travels 14pt.
-                DragGesture(minimumDistance: 14)
-                    .onChanged { value in verticalDrag(side: side, translation: value.translation.height) }
-                    .onEnded { _ in endVerticalDrag() }
-            )
+        // A representable has no intrinsic size; make it claim the whole screen.
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .ignoresSafeArea()
     }
 
     // MARK: - Seeking
@@ -201,9 +188,9 @@ struct VLCPlayerView: View {
 
     // MARK: - Volume and brightness
 
-    private func verticalDrag(side: Int, translation: CGFloat) {
+    private func verticalDrag(side: Int, travel: CGFloat) {
         // Up should increase, and screen coordinates run the other way.
-        let delta = Double(-translation / dragTravel)
+        let delta = Double(-travel / dragTravel)
 
         if dragAnchor == nil {
             dragAnchor = side < 0 ? ScreenBrightness.level : SystemVolume.shared.level
@@ -220,38 +207,34 @@ struct VLCPlayerView: View {
             // frame or two behind the slider and would make the bar stutter.
             adjust = .volume(target)
         }
+        adjustSide = side
         adjustTask?.cancel()
     }
 
-    private func endVerticalDrag() {
+    /// `rollback` means a second finger arrived mid-drag — the user was
+    /// starting a pinch, so whatever this drag changed is put back.
+    private func endVerticalDrag(rollback: Bool) {
+        if rollback, let anchor = dragAnchor {
+            if adjustSide < 0 {
+                ScreenBrightness.level = anchor
+            } else if adjustSide > 0 {
+                SystemVolume.shared.level = anchor
+            }
+            adjustTask?.cancel()
+            withAnimation(.easeIn(duration: 0.15)) { adjust = nil }
+        }
+
         dragAnchor = nil
+        adjustSide = 0
         scheduleAutoHide()
+
+        guard !rollback else { return }
         adjustTask?.cancel()
         adjustTask = Task {
             try? await Task.sleep(nanoseconds: 700_000_000)
             guard !Task.isCancelled else { return }
             withAnimation(.easeIn(duration: 0.2)) { adjust = nil }
         }
-    }
-
-    private func seekFlashView(_ flash: SeekFlash) -> some View {
-        HStack {
-            if flash.forward { Spacer() }
-            VStack(spacing: 6) {
-                Image(systemName: flash.forward ? "goforward.10" : "gobackward.10")
-                    .font(.system(size: 30, weight: .semibold))
-                Text("\(abs(flash.seconds))s")
-                    .font(.caption.weight(.semibold))
-            }
-            .foregroundStyle(.white)
-            .padding(.vertical, 18)
-            .padding(.horizontal, 22)
-            .glassPanel(RoundedRectangle(cornerRadius: 22, style: .continuous))
-            if !flash.forward { Spacer() }
-        }
-        .padding(.horizontal, 44)
-        .allowsHitTesting(false)
-        .transition(.opacity.combined(with: .scale(scale: 0.9)))
     }
 
     // MARK: - Controls
