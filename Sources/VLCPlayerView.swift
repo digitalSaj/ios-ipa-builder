@@ -609,6 +609,19 @@ final class VLCEngine: ObservableObject {
 
     /// libvlc always letterboxes the frame inside its drawable view, so scaling
     /// has to happen on the view itself. The parent clips the overflow.
+    /// Smallest upward shift that brings the subtitle band back on screen.
+    ///
+    /// Deliberately adaptive rather than a fixed fraction: a flat lift that suits
+    /// 16:9 leaves 4:3 content — which Fill crops far harder — still cut off,
+    /// while over-lifting 16:9 would throw away more of the top than necessary.
+    private func subtitleLift(scaledHeight: CGFloat, boxHeight: CGFloat) -> CGFloat {
+        let overflow = max(0, (scaledHeight - boxHeight) / 2)
+        guard overflow > 0 else { return 0 }
+        let band = scaledHeight * Self.subtitleBand
+        let tolerable = max(0, band - Self.subtitleClearance)
+        return min(overflow, max(0, overflow - tolerable))
+    }
+
     /// Sizes the render surface for the current scale mode.
     ///
     /// Fill used to be a `CGAffineTransform` on the view, which magnified a
