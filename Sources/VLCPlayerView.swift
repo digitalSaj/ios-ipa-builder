@@ -481,11 +481,9 @@ final class VLCContainerView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        // A transform must be cleared before setting frame, then reapplied.
-        let saved = inner.transform
-        inner.transform = .identity
-        inner.frame = bounds
-        inner.transform = saved
+        // Seed a sane size before the video dimensions are known; after that
+        // the engine owns this frame, so do not overwrite its choice.
+        if inner.frame.isEmpty { inner.frame = bounds }
         onLayout?()
     }
 }
@@ -611,6 +609,13 @@ final class VLCEngine: ObservableObject {
 
     /// libvlc always letterboxes the frame inside its drawable view, so scaling
     /// has to happen on the view itself. The parent clips the overflow.
+    /// Sizes the render surface for the current scale mode.
+    ///
+    /// Fill used to be a `CGAffineTransform` on the view, which magnified a
+    /// frame libvlc had **already rendered at the smaller size** — UIKit
+    /// resampled a finished image, so the picture came out soft. Resizing the
+    /// surface instead makes libvlc render at the larger size natively, and the
+    /// container clips the overflow. Same framing, full detail.
     func applyScale(animated: Bool = false) {
         guard !applyingScale, let container else { return }
         let view = container.inner
@@ -618,55 +623,43 @@ final class VLCEngine: ObservableObject {
         let video = player.videoSize
         guard box.width > 1, box.height > 1, video.width > 1, video.height > 1 else { return }
 
-        // Size libvlc actually renders the frame at inside the view.
-        let fitScale = min(box.width / video.width, box.height / video.height)
-        let fitted = CGSize(width: video.width * fitScale, height: video.height * fitScale)
-        guard fitted.width > 1, fitted.height > 1 else { return }
-
-        let sx = box.width / fitted.width
-        let sy = box.height / fitted.height
-
-        let transform: CGAffineTransform
+        let target: CGRect
         switch scaleMode {
         case .fit:
-            transform = .identity
+            // libvlc letterboxes inside the surface, which is what Fit wants.
+            target = CGRect(origin: .zero, size: box)
         case .fill:
-            let s = max(sx, sy)
-            let scaled = CGAffineTransform(scaleX: s, y: s)
+            // Cover the container, preserving aspect.
+            let scale = max(box.width / video.width, box.height / video.height)
+            let size = CGSize(width: video.width * scale, height: video.height * scale)
             // Fill crops equally top and bottom, and subtitles sit in the bottom
             // of the frame — so they fall off the edge. Shift the picture up far
             // enough to bring them back, but only while subtitles are actually
             // on, so framing is untouched the rest of the time.
             let lift = subtitlesVisible
-                ? subtitleLift(scaledHeight: fitted.height * s, boxHeight: box.height)
+                ? subtitleLift(scaledHeight: size.height, boxHeight: box.height)
                 : 0
-            transform = lift > 0
-                ? scaled.concatenating(CGAffineTransform(translationX: 0, y: -lift))
-                : scaled
+            target = CGRect(x: (box.width - size.width) / 2,
+                            y: (box.height - size.height) / 2 - lift,
+                            width: size.width,
+                            height: size.height)
         }
 
-        // Guards against layoutSubviews -> applyScale -> transform -> layoutSubviews.
+        guard view.frame != target || view.transform != .identity else {
+            scaleApplied = true
+            return
+        }
+
+        // Guards against layoutSubviews -> applyScale -> layout -> applyScale.
         applyingScale = true
+        view.transform = .identity          // the old mechanism, cleared
         if animated {
-            UIView.animate(withDuration: 0.2) { view.transform = transform }
+            UIView.animate(withDuration: 0.2) { view.frame = target }
         } else {
-            view.transform = transform
+            view.frame = target
         }
         applyingScale = false
         scaleApplied = true
-    }
-
-    /// Smallest upward shift that brings the subtitle band back on screen.
-    ///
-    /// Deliberately adaptive rather than a fixed fraction: a flat lift that suits
-    /// 16:9 leaves 4:3 content — which Fill crops far harder — still cut off,
-    /// while over-lifting 16:9 would throw away more of the top than necessary.
-    private func subtitleLift(scaledHeight: CGFloat, boxHeight: CGFloat) -> CGFloat {
-        let overflow = max(0, (scaledHeight - boxHeight) / 2)
-        guard overflow > 0 else { return 0 }
-        let band = scaledHeight * Self.subtitleBand
-        let tolerable = max(0, band - Self.subtitleClearance)
-        return min(overflow, max(0, overflow - tolerable))
     }
 
     func start(url: URL) {
@@ -691,6 +684,12 @@ final class VLCEngine: ObservableObject {
         // jumpier than a local file.
         media.addOption(":network-caching=2000")
         media.addOption(":http-reconnect")
+        // Formats that used to play through AVFoundation got VideoToolbox
+        // decoding for free. Now that everything runs on libvlc, ask for
+        // hardware decoding explicitly rather than falling back to software,
+        // which drops frames on high-bitrate material. "any" lets libvlc choose
+        // and fall back on its own where a codec is unsupported.
+        media.addOption(":avcodec-hw=any")
         // libvlc's own preferred-language selection, which works whenever the
         // file carries proper language tags. applyLanguagePreferences() is the
         // fallback for files that only put the language in the track title.
