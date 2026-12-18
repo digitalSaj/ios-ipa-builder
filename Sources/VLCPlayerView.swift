@@ -34,6 +34,13 @@ struct VLCPlayerView: View {
     @State private var skipTotal = 0
     @State private var skipWindow: Task<Void, Never>?
 
+    /// Which options page is showing, nil when closed. A system `Menu` never
+    /// reports that it is open, so auto-hide used to keep counting underneath
+    /// it and pull the chrome away mid-selection. Owning the panel fixes that.
+    @State private var optionsPage: OptionsPage?
+
+    enum OptionsPage: Equatable { case root, speed, audio, subtitles }
+
     private let seekStep = 10
     private let autoHideDelay: UInt64 = 5_000_000_000
     private let skipWindowSeconds: UInt64 = 1_200_000_000
@@ -56,12 +63,28 @@ struct VLCPlayerView: View {
             Color.clear
                 .contentShape(Rectangle())
                 .ignoresSafeArea()
-                .onTapGesture { showControls ? hideControls() : revealControls() }
+                .onTapGesture {
+                    if optionsPage != nil {
+                        closePanel()
+                    } else {
+                        showControls ? hideControls() : revealControls()
+                    }
+                }
 
             if let error = engine.errorMessage {
                 errorOverlay(error)
             } else if showControls {
                 controls.transition(.opacity)
+
+                VStack {
+                    Spacer()
+                    HStack {
+                        Spacer()
+                        optionsPanel
+                    }
+                }
+                .padding(.trailing, 18)
+                .padding(.bottom, 108)
             }
         }
         .statusBarHidden()
@@ -209,7 +232,7 @@ struct VLCPlayerView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 12)
-                optionsMenu
+                optionsButton
             }
 
             ScrubBar(progress: engine.progress,
@@ -235,75 +258,191 @@ struct VLCPlayerView: View {
     }
 
     /// Everything that is not a primary control lives behind the cogwheel.
-    private var optionsMenu: some View {
-        Menu {
-            Menu {
-                Picker("Speed", selection: Binding(
-                    get: { engine.rate },
-                    set: { engine.rate = $0 }
-                )) {
-                    ForEach(VLCEngine.rates, id: \.self) { rate in
-                        Text(rate == 1 ? "Normal" : String(format: "%.2gx", rate)).tag(rate)
-                    }
-                }
-            } label: {
-                Label("Playback Speed", systemImage: "speedometer")
+    private var optionsButton: some View {
+        Button {
+            withAnimation(.easeOut(duration: 0.18)) {
+                optionsPage = optionsPage == nil ? .root : nil
             }
-
-            if !engine.audioTracks.isEmpty {
-                Menu {
-                    ForEach(engine.audioTracks) { track in
-                        Button {
-                            engine.selectAudio(track.id)
-                            revealControls()
-                        } label: {
-                            if track.id == engine.currentAudioID {
-                                Label(track.name, systemImage: "checkmark")
-                            } else {
-                                Text(track.name)
-                            }
-                        }
-                    }
-                } label: {
-                    Label(engine.currentAudioName ?? "Audio", systemImage: "music.note")
-                }
-            }
-
-            if !engine.subtitleTracks.isEmpty {
-                Menu {
-                    Section("Track") {
-                        ForEach(engine.subtitleTracks) { track in
-                            Button {
-                                engine.selectSubtitle(track.id)
-                                revealControls()
-                            } label: {
-                                if track.id == engine.currentSubtitleID {
-                                    Label(track.name, systemImage: "checkmark")
-                                } else {
-                                    Text(track.name)
-                                }
-                            }
-                        }
-                    }
-                    Section("Size") {
-                        Picker("Size", selection: $subtitleSize) {
-                            ForEach(SubtitleSize.allCases) { size in
-                                Text(size.label).tag(size)
-                            }
-                        }
-                    }
-                } label: {
-                    Label(engine.currentSubtitleName ?? "Subtitles", systemImage: "captions.bubble")
-                }
-            }
+            revealControls()
         } label: {
             Image(systemName: "gearshape.fill")
                 .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(optionsPage == nil ? .white : Theme.accent)
                 .frame(width: 42, height: 42)
                 .glassCircle()
         }
         .accessibilityLabel("Playback options")
+    }
+
+    @ViewBuilder
+    private var optionsPanel: some View {
+        if let page = optionsPage {
+            VStack(alignment: .leading, spacing: 0) {
+                switch page {
+                case .root:       rootOptions
+                case .speed:      speedOptions
+                case .audio:      audioOptions
+                case .subtitles:  subtitleOptions
+                }
+            }
+            .frame(width: 290)
+            .padding(.vertical, 6)
+            .glassPanel(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .transition(.opacity.combined(with: .scale(scale: 0.95, anchor: .bottomTrailing)))
+        }
+    }
+
+    private var rootOptions: some View {
+        VStack(spacing: 0) {
+            optionRow(icon: "speedometer", title: "Playback Speed",
+                      detail: engine.rate == 1 ? "Normal" : String(format: "%.2gx", engine.rate),
+                      chevron: true) { go(.speed) }
+
+            if !engine.audioTracks.isEmpty {
+                divider
+                optionRow(icon: "music.note",
+                          title: engine.currentAudioName ?? "Audio",
+                          chevron: true) { go(.audio) }
+            }
+
+            if !engine.subtitleTracks.isEmpty {
+                divider
+                optionRow(icon: "captions.bubble",
+                          title: engine.currentSubtitleName ?? "Subtitles",
+                          chevron: true) { go(.subtitles) }
+            }
+        }
+    }
+
+    private var speedOptions: some View {
+        VStack(spacing: 0) {
+            backRow("Playback Speed")
+            ForEach(VLCEngine.rates, id: \.self) { rate in
+                divider
+                optionRow(title: rate == 1 ? "Normal" : String(format: "%.2gx", rate),
+                          selected: abs(engine.rate - rate) < 0.01) {
+                    engine.rate = rate
+                    closePanel()
+                }
+            }
+        }
+    }
+
+    private var audioOptions: some View {
+        VStack(spacing: 0) {
+            backRow("Audio")
+            ForEach(engine.audioTracks) { track in
+                divider
+                optionRow(title: track.name, selected: track.id == engine.currentAudioID) {
+                    engine.selectAudio(track.id)
+                    closePanel()
+                }
+            }
+        }
+    }
+
+    private var subtitleOptions: some View {
+        VStack(spacing: 0) {
+            backRow("Subtitles")
+            ForEach(engine.subtitleTracks) { track in
+                divider
+                optionRow(title: track.name, selected: track.id == engine.currentSubtitleID) {
+                    engine.selectSubtitle(track.id)
+                    closePanel()
+                }
+            }
+            divider
+            Text("SIZE")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.5))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+                .padding(.bottom, 4)
+            ForEach(SubtitleSize.allCases) { size in
+                // Stays open: sizes are applied live, so you can compare them.
+                optionRow(title: size.label, selected: size == subtitleSize) {
+                    subtitleSize = size
+                    revealControls()
+                }
+            }
+        }
+    }
+
+    private var divider: some View {
+        Rectangle()
+            .fill(.white.opacity(0.12))
+            .frame(height: 0.5)
+            .padding(.leading, 16)
+    }
+
+    private func backRow(_ title: String) -> some View {
+        Button {
+            go(.root)
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "chevron.left")
+                    .font(.footnote.weight(.semibold))
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 11)
+            .contentShape(Rectangle())
+        }
+    }
+
+    private func optionRow(icon: String? = nil,
+                           title: String,
+                           detail: String? = nil,
+                           chevron: Bool = false,
+                           selected: Bool = false,
+                           action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                if let icon {
+                    Image(systemName: icon)
+                        .font(.system(size: 15))
+                        .frame(width: 22)
+                }
+                Text(title)
+                    .font(.subheadline)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                Spacer(minLength: 8)
+                if let detail {
+                    Text(detail)
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.6))
+                }
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(.footnote.weight(.bold))
+                        .foregroundStyle(Theme.accent)
+                }
+                if chevron {
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.5))
+                }
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 11)
+            .contentShape(Rectangle())
+        }
+    }
+
+    private func go(_ page: OptionsPage) {
+        withAnimation(.easeOut(duration: 0.15)) { optionsPage = page }
+        revealControls()
+    }
+
+    private func closePanel() {
+        withAnimation(.easeOut(duration: 0.18)) { optionsPage = nil }
+        revealControls()
     }
 
     private func circleButton(_ symbol: String,
@@ -376,12 +515,16 @@ struct VLCPlayerView: View {
 
     private func hideControls() {
         hideTask?.cancel()
-        withAnimation(.easeInOut(duration: 0.25)) { showControls = false }
+        withAnimation(.easeInOut(duration: 0.25)) {
+            optionsPage = nil
+            showControls = false
+        }
     }
 
     private func scheduleAutoHide() {
         hideTask?.cancel()
-        guard engine.isPlaying, engine.errorMessage == nil else { return }
+        // Never time out with the options panel open.
+        guard engine.isPlaying, engine.errorMessage == nil, optionsPage == nil else { return }
         hideTask = Task {
             try? await Task.sleep(nanoseconds: autoHideDelay)
             guard !Task.isCancelled else { return }
