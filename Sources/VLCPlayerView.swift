@@ -1,13 +1,16 @@
 import SwiftUI
 import VLCKitSPM
 
-/// Player backed by libvlc, for containers AVFoundation cannot decode.
+/// The player. One engine, one interface.
 ///
-/// libvlc decodes in software, so expect noticeably more battery use and heat
-/// than the AVFoundation path. That is the price of MKV on iOS.
+/// Controls are deliberately explicit rather than gestural: a visible scaling
+/// toggle, a volume slider and skip buttons, instead of pinches and drags that
+/// competed with each other and were invisible until discovered.
 struct VLCPlayerView: View {
     let url: URL
     let title: String
+    /// Used to estimate how much of the stream has been read.
+    var fileSize: Int64?
     var context: PlaybackContext?
     var startAt: Double = 0
     var onEnded: (() -> Void)? = nil
@@ -17,39 +20,23 @@ struct VLCPlayerView: View {
     @AppStorage(SubtitleSize.storageKey) private var subtitleSize: SubtitleSize = .small
     @AppStorage(PreferredLanguage.audioKey) private var preferredAudio: PreferredLanguage = .english
     @AppStorage(PreferredLanguage.subtitleKey) private var preferredSubtitle: PreferredLanguage = .english
+
     @StateObject private var engine = VLCEngine()
+    @StateObject private var volume = SystemVolume.shared
 
     @State private var showControls = true
     @State private var scrubbing = false
     @State private var scrubPosition: Double = 0
     @State private var hideTask: Task<Void, Never>?
-    @State private var seekFlash: SeekFlash?
-    @State private var flashTask: Task<Void, Never>?
 
-    // Multi-tap seeking: taps on one side accumulate while the window is open.
+    // Repeated taps on a skip button accumulate while the window stays open.
     @State private var skipSide = 0
     @State private var skipTotal = 0
     @State private var skipWindow: Task<Void, Never>?
 
-    // Vertical drags.
-    @State private var adjust: VerticalAdjust?
-    @State private var adjustTask: Task<Void, Never>?
-    @State private var dragAnchor: Double?
-    @State private var adjustSide = 0
-
-    private struct SeekFlash: Equatable {
-        let seconds: Int
-        var forward: Bool { seconds > 0 }
-    }
-
-    /// A full swipe over this many points covers the whole range.
-    private let dragTravel: CGFloat = 220
-    /// How long further taps keep adding to the same skip.
-    private let skipWindowSeconds: UInt64 = 900_000_000
-
     private let seekStep = 10
-    /// Long enough to read and act on; a tap hides them instantly anyway.
     private let autoHideDelay: UInt64 = 5_000_000_000
+    private let skipWindowSeconds: UInt64 = 1_200_000_000
 
     var body: some View {
         ZStack {
@@ -65,20 +52,11 @@ struct VLCPlayerView: View {
                 .opacity(0.001)
                 .allowsHitTesting(false)
 
-            gestureLayer
-
-            if engine.isBuffering {
-                ProgressView().tint(.white).scaleEffect(1.3)
-            }
-
-            if let flash = seekFlash {
-                seekFlashView(flash)
-            }
-
-            if let adjust {
-                AdjustIndicator(adjust: adjust)
-                    .transition(.opacity)
-            }
+            // The only gesture left: tap anywhere to show or hide the chrome.
+            Color.clear
+                .contentShape(Rectangle())
+                .ignoresSafeArea()
+                .onTapGesture { showControls ? hideControls() : revealControls() }
 
             if let error = engine.errorMessage {
                 errorOverlay(error)
@@ -93,6 +71,7 @@ struct VLCPlayerView: View {
             engine.preferredAudio = preferredAudio
             engine.preferredSubtitle = preferredSubtitle
             engine.startAt = startAt
+            engine.fileSize = fileSize
             engine.onProgress = saveProgress
             engine.onEnded = { onEnded?() }
             engine.start(url: url)
@@ -100,347 +79,241 @@ struct VLCPlayerView: View {
         }
         .onDisappear {
             hideTask?.cancel()
-            flashTask?.cancel()
             skipWindow?.cancel()
-            adjustTask?.cancel()
             saveProgress(engine.currentSeconds, engine.totalSeconds)
             engine.stop()
         }
-        .onChange(of: scaleMode) { newValue in
-            engine.scaleMode = newValue
-            revealControls()
-        }
-        .onChange(of: subtitleSize) { newValue in
-            engine.subtitleSize = newValue
-            revealControls()
-        }
+        .onChange(of: scaleMode) { engine.scaleMode = $0; revealControls() }
+        .onChange(of: subtitleSize) { engine.subtitleSize = $0 }
         .onChange(of: engine.isPlaying) { playing in
-            // Controls stay put while paused — that is when you want them.
             if playing { scheduleAutoHide() } else { revealControls() }
         }
     }
 
-    // MARK: - Gestures
-
-    /// Two halves: double-tap either side to skip, single-tap anywhere to toggle
-    /// the chrome, pinch anywhere to switch between Fill and Fit.
-    private var gestureLayer: some View {
-        PlayerGestures(
-            onTap: { singleTap(side: $0) },
-            onDoubleTap: { addSkip(side: $0) },
-            onDragChanged: { side, travel in verticalDrag(side: side, travel: travel) },
-            onDragEnded: { endVerticalDrag(rollback: false) },
-            onDragCancelled: { endVerticalDrag(rollback: true) },
-            onPinch: { scale in
-                // Generous thresholds: a deliberate pinch, not a stray touch.
-                if scale > 1.15 {
-                    scaleMode = .fill
-                } else if scale < 0.85 {
-                    scaleMode = .fit
-                }
-            }
-        )
-        // A representable has no intrinsic size; make it claim the whole screen.
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .ignoresSafeArea()
-    }
-
-    // MARK: - Seeking
-
-    /// A plain tap is only a seek while a multi-tap run is still open on this
-    /// side; otherwise it toggles the controls, as before.
-    private func singleTap(side: Int) {
-        if skipSide == side, skipTotal > 0 {
-            addSkip(side: side)
-        } else {
-            showControls ? hideControls() : revealControls()
-        }
-    }
-
-    /// Each tap adds another step and seeks again, so holding a rhythm of taps
-    /// scrubs 10, 20, 30 seconds and the indicator shows the running total.
-    private func addSkip(side: Int) {
-        if skipSide != side { skipTotal = 0 }
-        skipSide = side
-        skipTotal += seekStep
-
-        engine.seek(bySeconds: side * seekStep)
-        flash(side * skipTotal)
-
-        skipWindow?.cancel()
-        skipWindow = Task {
-            try? await Task.sleep(nanoseconds: skipWindowSeconds)
-            guard !Task.isCancelled else { return }
-            skipSide = 0
-            skipTotal = 0
-        }
-    }
-
-    private func flash(_ seconds: Int) {
-        flashTask?.cancel()
-        withAnimation(.easeOut(duration: 0.12)) { seekFlash = SeekFlash(seconds: seconds) }
-        flashTask = Task {
-            try? await Task.sleep(nanoseconds: 850_000_000)
-            guard !Task.isCancelled else { return }
-            withAnimation(.easeIn(duration: 0.2)) { seekFlash = nil }
-        }
-    }
-
-    // MARK: - Volume and brightness
-
-    /// Skip feedback on the side you tapped, showing the running total.
-    private func seekFlashView(_ flash: SeekFlash) -> some View {
-        HStack {
-            if flash.forward { Spacer() }
-            VStack(spacing: 6) {
-                Image(systemName: flash.forward ? "goforward.10" : "gobackward.10")
-                    .font(.system(size: 30, weight: .semibold))
-                Text("\(abs(flash.seconds))s")
-                    .font(.caption.weight(.semibold))
-            }
-            .foregroundStyle(.white)
-            .padding(.vertical, 18)
-            .padding(.horizontal, 22)
-            .glassPanel(RoundedRectangle(cornerRadius: 22, style: .continuous))
-            if !flash.forward { Spacer() }
-        }
-        .padding(.horizontal, 44)
-        .allowsHitTesting(false)
-        .transition(.opacity.combined(with: .scale(scale: 0.9)))
-    }
-
-    // MARK: - Volume and brightness
-
-    private func verticalDrag(side: Int, travel: CGFloat) {
-        // Up should increase, and screen coordinates run the other way.
-        let delta = Double(-travel / dragTravel)
-
-        if dragAnchor == nil {
-            dragAnchor = side < 0 ? ScreenBrightness.level : SystemVolume.shared.level
-            hideTask?.cancel()
-        }
-        let target = min(1, max(0, (dragAnchor ?? 0) + delta))
-
-        if side < 0 {
-            ScreenBrightness.level = target
-            adjust = .brightness(target)
-        } else {
-            SystemVolume.shared.level = target
-            // Shown from the target rather than read back: outputVolume lags a
-            // frame or two behind the slider and would make the bar stutter.
-            adjust = .volume(target)
-        }
-        adjustSide = side
-        adjustTask?.cancel()
-    }
-
-    /// `rollback` means a second finger arrived mid-drag — the user was
-    /// starting a pinch, so whatever this drag changed is put back.
-    private func endVerticalDrag(rollback: Bool) {
-        if rollback, let anchor = dragAnchor {
-            if adjustSide < 0 {
-                ScreenBrightness.level = anchor
-            } else if adjustSide > 0 {
-                SystemVolume.shared.level = anchor
-            }
-            adjustTask?.cancel()
-            withAnimation(.easeIn(duration: 0.15)) { adjust = nil }
-        }
-
-        dragAnchor = nil
-        adjustSide = 0
-        scheduleAutoHide()
-
-        guard !rollback else { return }
-        adjustTask?.cancel()
-        adjustTask = Task {
-            try? await Task.sleep(nanoseconds: 700_000_000)
-            guard !Task.isCancelled else { return }
-            withAnimation(.easeIn(duration: 0.2)) { adjust = nil }
-        }
-    }
-
-    // MARK: - Controls
+    // MARK: - Chrome
 
     private var controls: some View {
-        ZStack {
-            // Centre play/pause sits in its own layer so the bars keep their
-            // own layout and the thumb reach stays in the middle of the screen.
-            playPauseButton
-
-            VStack {
-                topBar
-                Spacer()
-                bottomBar
-            }
+        VStack(spacing: 0) {
+            topBar
+            Spacer(minLength: 0)
+            centreControls
+            Spacer(minLength: 0)
+            bottomBar
         }
-    }
-
-    private var playPauseButton: some View {
-        Button {
-            engine.togglePlay()
-            revealControls()
-        } label: {
-            Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill")
-                .font(.system(size: 42, weight: .semibold))
-                .foregroundStyle(.white)
-                // play.fill is visually left-heavy; nudge it back to centre.
-                .offset(x: engine.isPlaying ? 0 : 3)
-                .frame(width: 104, height: 104)
-                .glassCircle()
-        }
-        .accessibilityLabel(engine.isPlaying ? "Pause" : "Play")
+        .background(
+            // Keeps white controls legible over bright scenes.
+            LinearGradient(colors: [.black.opacity(0.55), .clear, .black.opacity(0.65)],
+                           startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+        )
     }
 
     private var topBar: some View {
         HStack(alignment: .center, spacing: 10) {
-            glassButton("xmark", label: "Close player") { dismiss() }
+            circleButton("xmark", label: "Close player") { dismiss() }
 
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title)
-                    .font(.footnote.weight(.semibold))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Text("VLC")
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(.white.opacity(0.65))
-            }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .glassPanel(Capsule())
-
-            Spacer(minLength: 0)
-
-            if !engine.audioTracks.isEmpty {
-                trackMenu(symbol: "waveform",
-                          label: "Audio track",
-                          tracks: engine.audioTracks,
-                          current: engine.currentAudioID) { engine.selectAudio($0) }
+            // Fill / Fit, visible rather than hidden behind a pinch.
+            circleButton(scaleMode.symbol,
+                         label: "Scaling: \(scaleMode.label)",
+                         active: scaleMode == .fill) {
+                scaleMode = scaleMode.toggled
             }
 
-            if !engine.subtitleTracks.isEmpty {
-                subtitleMenu
-            }
+            Spacer(minLength: 8)
 
-            scaleMenu
+            volumePill
         }
         .padding(.horizontal, 16)
         .padding(.top, 12)
     }
 
-    private var bottomBar: some View {
-        VStack(spacing: 12) {
-            HStack(spacing: 10) {
-                Text(Self.time(engine.currentSeconds))
-                Slider(value: Binding(
-                    get: { scrubbing ? scrubPosition : engine.progress },
-                    set: { scrubPosition = $0 }
-                ), in: 0...1) { editing in
-                    scrubbing = editing
-                    if editing {
-                        hideTask?.cancel()
-                    } else {
-                        engine.seek(toFraction: scrubPosition)
-                        scheduleAutoHide()
-                    }
-                }
-                .tint(.white)
-                Text(Self.time(engine.totalSeconds))
-            }
-            .font(.caption.monospacedDigit())
-            .foregroundStyle(.white)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            .glassPanel(Capsule())
+    private var volumePill: some View {
+        HStack(spacing: 10) {
+            Text("\(Int(volume.level * 100))%")
+                .font(.caption.monospacedDigit().weight(.semibold))
+                .foregroundStyle(.white)
+                .frame(width: 38, alignment: .leading)
+
+            Slider(value: Binding(
+                get: { volume.level },
+                set: { volume.set($0); revealControls() }
+            ), in: 0...1)
+            .tint(.white)
+            .frame(width: 130)
+
+            Image(systemName: volume.level <= 0.001 ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.white)
         }
-        .padding(.horizontal, 16)
-        .padding(.bottom, 22)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .glassPanel(Capsule())
     }
 
-    private func glassButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
+    private var centreControls: some View {
+        HStack(spacing: 34) {
+            skipButton(side: -1)
+
+            ZStack {
+                if engine.isBuffering {
+                    LoadingRing()
+                        .frame(width: 92, height: 92)
+                }
+                Button {
+                    engine.togglePlay()
+                    revealControls()
+                } label: {
+                    Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 40, weight: .semibold))
+                        .foregroundStyle(.white)
+                        // play.fill is visually left-heavy; nudge it to centre.
+                        .offset(x: engine.isPlaying ? 0 : 3)
+                        .frame(width: 92, height: 92)
+                        .contentShape(Circle())
+                }
+                .accessibilityLabel(engine.isPlaying ? "Pause" : "Play")
+            }
+
+            skipButton(side: 1)
+        }
+    }
+
+    /// Repeated taps accumulate: three taps skip 30s and the button shows it.
+    private func skipButton(side: Int) -> some View {
+        let active = skipSide == side && skipTotal > 0
+        let amount = active ? skipTotal : seekStep
+        return Button {
+            addSkip(side: side)
+        } label: {
+            ZStack {
+                Image(systemName: side < 0 ? "gobackward" : "goforward")
+                    .font(.system(size: 34, weight: .regular))
+                Text("\(amount)")
+                    .font(.system(size: 12, weight: .bold, design: .rounded))
+                    .offset(y: 1)
+            }
+            .foregroundStyle(.white)
+            .frame(width: 60, height: 60)
+            .contentShape(Circle())
+        }
+        .accessibilityLabel(side < 0 ? "Back \(amount) seconds" : "Forward \(amount) seconds")
+    }
+
+    private var bottomBar: some View {
+        VStack(spacing: 10) {
+            HStack(alignment: .bottom) {
+                Text(title)
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 12)
+                optionsMenu
+            }
+
+            ScrubBar(progress: engine.progress,
+                     buffered: engine.bufferedFraction,
+                     scrubbing: $scrubbing,
+                     scrubPosition: $scrubPosition,
+                     onSeek: { fraction in
+                         engine.seek(toFraction: fraction)
+                         scheduleAutoHide()
+                     },
+                     onEditingBegan: { hideTask?.cancel() })
+
+            HStack {
+                Text(Self.time(engine.currentSeconds))
+                Spacer()
+                Text("-" + Self.time(max(0, engine.totalSeconds - engine.currentSeconds)))
+            }
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.white.opacity(0.85))
+        }
+        .padding(.horizontal, 18)
+        .padding(.bottom, 18)
+    }
+
+    /// Everything that is not a primary control lives behind the cogwheel.
+    private var optionsMenu: some View {
+        Menu {
+            Menu {
+                Picker("Speed", selection: Binding(
+                    get: { engine.rate },
+                    set: { engine.rate = $0 }
+                )) {
+                    ForEach(VLCEngine.rates, id: \.self) { rate in
+                        Text(rate == 1 ? "Normal" : String(format: "%.2gx", rate)).tag(rate)
+                    }
+                }
+            } label: {
+                Label("Playback Speed", systemImage: "speedometer")
+            }
+
+            if !engine.audioTracks.isEmpty {
+                Menu {
+                    ForEach(engine.audioTracks) { track in
+                        Button {
+                            engine.selectAudio(track.id)
+                            revealControls()
+                        } label: {
+                            if track.id == engine.currentAudioID {
+                                Label(track.name, systemImage: "checkmark")
+                            } else {
+                                Text(track.name)
+                            }
+                        }
+                    }
+                } label: {
+                    Label(engine.currentAudioName ?? "Audio", systemImage: "music.note")
+                }
+            }
+
+            if !engine.subtitleTracks.isEmpty {
+                Menu {
+                    Section("Track") {
+                        ForEach(engine.subtitleTracks) { track in
+                            Button {
+                                engine.selectSubtitle(track.id)
+                                revealControls()
+                            } label: {
+                                if track.id == engine.currentSubtitleID {
+                                    Label(track.name, systemImage: "checkmark")
+                                } else {
+                                    Text(track.name)
+                                }
+                            }
+                        }
+                    }
+                    Section("Size") {
+                        Picker("Size", selection: $subtitleSize) {
+                            ForEach(SubtitleSize.allCases) { size in
+                                Text(size.label).tag(size)
+                            }
+                        }
+                    }
+                } label: {
+                    Label(engine.currentSubtitleName ?? "Subtitles", systemImage: "captions.bubble")
+                }
+            }
+        } label: {
+            Image(systemName: "gearshape.fill")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 42, height: 42)
+                .glassCircle()
+        }
+        .accessibilityLabel("Playback options")
+    }
+
+    private func circleButton(_ symbol: String,
+                              label: String,
+                              active: Bool = false,
+                              action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 42, height: 42)
-                .glassCircle()
-        }
-        .accessibilityLabel(label)
-    }
-
-    private var scaleMenu: some View {
-        Menu {
-            Picker("Scaling", selection: $scaleMode) {
-                ForEach(VideoScaleMode.allCases) { m in
-                    Label("\(m.label) — \(m.detail)", systemImage: m.symbol).tag(m)
-                }
-            }
-        } label: {
-            Image(systemName: scaleMode.symbol)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 42, height: 42)
-                .glassCircle()
-        }
-        .accessibilityLabel("Video scaling: \(scaleMode.label)")
-    }
-
-    private var subtitleMenu: some View {
-        Menu {
-            Section("Track") {
-                ForEach(engine.subtitleTracks) { track in
-                    Button {
-                        engine.selectSubtitle(track.id)
-                        revealControls()
-                    } label: {
-                        if track.id == engine.currentSubtitleID {
-                            Label(track.name, systemImage: "checkmark")
-                        } else {
-                            Text(track.name)
-                        }
-                    }
-                }
-            }
-            Section("Size") {
-                Picker("Size", selection: $subtitleSize) {
-                    ForEach(SubtitleSize.allCases) { size in
-                        Text(size.label).tag(size)
-                    }
-                }
-            }
-        } label: {
-            Image(systemName: "captions.bubble")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 42, height: 42)
-                .glassCircle()
-        }
-        .accessibilityLabel("Subtitles")
-    }
-
-    private func trackMenu(symbol: String,
-                           label: String,
-                           tracks: [MediaTrack],
-                           current: Int32,
-                           select: @escaping (Int32) -> Void) -> some View {
-        Menu {
-            ForEach(tracks) { track in
-                Button {
-                    select(track.id)
-                    revealControls()
-                } label: {
-                    if track.id == current {
-                        Label(track.name, systemImage: "checkmark")
-                    } else {
-                        Text(track.name)
-                    }
-                }
-            }
-        } label: {
-            Image(systemName: symbol)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(active ? Theme.accent : .white)
                 .frame(width: 42, height: 42)
                 .glassCircle()
         }
@@ -465,6 +338,27 @@ struct VLCPlayerView: View {
         .padding(34)
     }
 
+    // MARK: - Actions
+
+    private func addSkip(side: Int) {
+        if skipSide != side { skipTotal = 0 }
+        skipSide = side
+        skipTotal += seekStep
+
+        engine.seek(bySeconds: side * seekStep)
+        revealControls()
+
+        skipWindow?.cancel()
+        skipWindow = Task {
+            try? await Task.sleep(nanoseconds: skipWindowSeconds)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.2)) {
+                skipSide = 0
+                skipTotal = 0
+            }
+        }
+    }
+
     private func saveProgress(_ seconds: Double, _ duration: Double) {
         guard let context, duration > 1, seconds > 0 else { return }
         PlaybackStore.shared.update(
@@ -474,8 +368,6 @@ struct VLCPlayerView: View {
                            title: context.title, seconds: seconds,
                            duration: duration, updatedAt: Date()))
     }
-
-    // MARK: - Auto-hide
 
     private func revealControls() {
         withAnimation(.easeInOut(duration: 0.18)) { showControls = true }
@@ -506,6 +398,60 @@ struct VLCPlayerView: View {
     }
 }
 
+/// Progress bar showing played, buffered and remaining.
+private struct ScrubBar: View {
+    let progress: Double
+    let buffered: Double
+    @Binding var scrubbing: Bool
+    @Binding var scrubPosition: Double
+    let onSeek: (Double) -> Void
+    let onEditingBegan: () -> Void
+
+    private let height: CGFloat = 5
+
+    var body: some View {
+        GeometryReader { geo in
+            let width = geo.size.width
+            let shown = scrubbing ? scrubPosition : progress
+
+            ZStack(alignment: .leading) {
+                Capsule().fill(.white.opacity(0.22))
+
+                // Read-ahead sits between played and unplayed.
+                Capsule()
+                    .fill(.white.opacity(0.4))
+                    .frame(width: width * min(1, max(shown, buffered)))
+
+                Capsule()
+                    .fill(.white)
+                    .frame(width: width * min(1, max(0, shown)))
+
+                Circle()
+                    .fill(.white)
+                    .frame(width: scrubbing ? 16 : 12, height: scrubbing ? 16 : 12)
+                    .offset(x: width * min(1, max(0, shown)) - (scrubbing ? 8 : 6))
+            }
+            .frame(height: height)
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        if !scrubbing {
+                            scrubbing = true
+                            onEditingBegan()
+                        }
+                        scrubPosition = min(1, max(0, value.location.x / width))
+                    }
+                    .onEnded { _ in
+                        scrubbing = false
+                        onSeek(scrubPosition)
+                    }
+            )
+        }
+        .frame(height: 22)
+    }
+}
 /// One selectable audio or subtitle track. libvlc identifies tracks by index,
 /// and uses -1 for "disabled", which it reports as a track of its own.
 struct MediaTrack: Identifiable, Hashable {
@@ -573,6 +519,30 @@ final class VLCEngine: ObservableObject {
     @Published var subtitleTracks: [MediaTrack] = []
     @Published var currentAudioID: Int32 = -1
     @Published var currentSubtitleID: Int32 = -1
+    /// Fraction of the stream libvlc has read ahead to.
+    @Published var bufferedFraction: Double = 0
+
+    static let rates: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
+
+    /// Playback speed.
+    var rate: Float {
+        get { player.rate }
+        set {
+            player.rate = newValue
+            objectWillChange.send()
+        }
+    }
+
+    var currentAudioName: String? {
+        audioTracks.first { $0.id == currentAudioID }?.name
+    }
+
+    var currentSubtitleName: String? {
+        subtitleTracks.first { $0.id == currentSubtitleID }?.name
+    }
+
+    /// Total size of the file, for the read-ahead estimate.
+    var fileSize: Int64?
 
     private let player = VLCMediaPlayer()
     private var ticker: Timer?
@@ -673,8 +643,6 @@ final class VLCEngine: ObservableObject {
             transform = lift > 0
                 ? scaled.concatenating(CGAffineTransform(translationX: 0, y: -lift))
                 : scaled
-        case .stretch:
-            transform = CGAffineTransform(scaleX: sx, y: sy)
         }
 
         // Guards against layoutSubviews -> applyScale -> transform -> layoutSubviews.
@@ -858,6 +826,43 @@ final class VLCEngine: ObservableObject {
         return zip(ids, labels).map { MediaTrack(id: $0.int32Value, name: $1) }
     }
 
+    /// Estimates how far into the file libvlc has read.
+    ///
+    /// libvlc exposes no buffered time range, so this reads its demuxer byte
+    /// counter and scales it against the file size from the WebDAV listing.
+    /// It is an estimate: the stream is read sequentially from the last seek,
+    /// so the figure is read-ahead, not "downloaded and kept". Accessed
+    /// through KVC because the statistics type has changed shape across
+    /// VLCKit releases; an unavailable counter just hides the band.
+    private func updateBuffered() {
+        guard let fileSize, fileSize > 0, let media = player.media else {
+            bufferedFraction = 0
+            return
+        }
+        guard let stats = (media as NSObject).value(forKey: "statistics") else {
+            bufferedFraction = 0
+            return
+        }
+
+        var bytes: Double?
+        if let dictionary = stats as? [String: Any] {
+            bytes = (dictionary["demuxReadBytes"] as? NSNumber)?.doubleValue
+                 ?? (dictionary["readBytes"] as? NSNumber)?.doubleValue
+        } else if let object = stats as? NSObject {
+            bytes = (object.value(forKey: "demuxReadBytes") as? NSNumber)?.doubleValue
+                 ?? (object.value(forKey: "readBytes") as? NSNumber)?.doubleValue
+        }
+
+        guard let bytes, bytes > 0 else {
+            bufferedFraction = 0
+            return
+        }
+        let fraction = min(1, bytes / Double(fileSize))
+        // Never show the band behind the playhead; after a seek the counter
+        // trails the position and the band would look wrong.
+        bufferedFraction = max(fraction, progress)
+    }
+
     private func tick() {
         let state = player.state
         if state == .error {
@@ -898,6 +903,7 @@ final class VLCEngine: ObservableObject {
         let totalMs = Double(player.media?.length.intValue ?? 0)
         currentSeconds = currentMs / 1000
         totalSeconds = totalMs / 1000
+        updateBuffered()
         progress = totalMs > 0 ? min(1, currentMs / totalMs) : Double(player.position)
 
         // Resume once libvlc knows how long the file is.

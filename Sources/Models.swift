@@ -50,13 +50,13 @@ struct WebDAVServer: Identifiable, Codable, Hashable {
     }
 }
 
-/// Which engine should play a given file.
+/// Whether a file can be played.
+///
+/// Everything playable goes through libvlc. AVFoundation was previously used
+/// for formats it could decode natively, but running two players meant two
+/// different UIs for the same job, which read as a bug rather than a feature.
 enum PlaybackEngine {
-    /// AVFoundation decodes it natively: hardware decode, best battery, AirPlay, PiP.
-    case native
-    /// Needs libvlc's software decoders (Matroska, AVI, WebM, …).
     case vlc
-    /// Not a media file.
     case none
 }
 
@@ -110,20 +110,10 @@ struct WebDAVItem: Identifiable, Hashable {
         }
     }
 
-    /// AVFoundation ships no Matroska/AVI/WebM decoders, so those go to libvlc.
-    /// Everything AVFoundation *can* decode stays on AVFoundation deliberately —
-    /// hardware decoding is dramatically easier on the battery.
     var engine: PlaybackEngine {
         switch kind {
-        case .video, .audio: break
-        default: return .none
-        }
-        switch ext {
-        case "mp4", "m4v", "mov", "3gp", "m3u8",
-             "mp3", "m4a", "aac", "wav", "alac":
-            return .native
-        default:
-            return .vlc
+        case .video, .audio: return .vlc
+        default:             return .none
         }
     }
 
